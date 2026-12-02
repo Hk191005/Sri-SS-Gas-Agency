@@ -576,7 +576,7 @@ export const Settings: React.FC = () => {
         {/* Section 4: Cylinder Buying Prices (Supplier Acquisition Cost) */}
         <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-6 rounded-2xl shadow-xs space-y-4">
           <div className="flex items-center gap-3 border-b border-[#F1F5F9] dark:border-[#262626] pb-3">
-            <div className="w-8 h-8 rounded-lg bg-[#EEF2FF] dark:bg-indigo-950/40 text-[#4F46E5] flex items-center justify-center shrink-0 border border-indigo-200/60">
+            <div className="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-[#0284C7] dark:text-sky-400 flex items-center justify-center shrink-0 border border-sky-200/70 dark:border-sky-900/40">
               <ShoppingBag className="w-4 h-4" />
             </div>
             <div>
@@ -595,7 +595,7 @@ export const Settings: React.FC = () => {
                   min="0"
                   value={buyingPrice4kg}
                   onChange={(e) => setBuyingPrice4kg(parseFloat(e.target.value) || 0)}
-                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
                 />
               </div>
             </div>
@@ -609,7 +609,7 @@ export const Settings: React.FC = () => {
                   min="0"
                   value={buyingPrice12kg}
                   onChange={(e) => setBuyingPrice12kg(parseFloat(e.target.value) || 0)}
-                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
                 />
               </div>
             </div>
@@ -623,7 +623,7 @@ export const Settings: React.FC = () => {
                   min="0"
                   value={buyingPrice17kg}
                   onChange={(e) => setBuyingPrice17kg(parseFloat(e.target.value) || 0)}
-                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
                 />
               </div>
             </div>
@@ -637,7 +637,7 @@ export const Settings: React.FC = () => {
                   min="0"
                   value={buyingPrice21kg}
                   onChange={(e) => setBuyingPrice21kg(parseFloat(e.target.value) || 0)}
-                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
                 />
               </div>
             </div>
@@ -651,7 +651,7 @@ export const Settings: React.FC = () => {
                   min="0"
                   value={buyingPrice33kg}
                   onChange={(e) => setBuyingPrice33kg(parseFloat(e.target.value) || 0)}
-                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full pl-7 pr-3 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
                 />
               </div>
             </div>
@@ -746,7 +746,7 @@ export const Settings: React.FC = () => {
         {/* Section 6: Opening Stock Baseline Configuration (Units) */}
         <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-6 rounded-2xl shadow-xs space-y-4">
           <div className="flex items-center gap-3 border-b border-[#F1F5F9] dark:border-[#262626] pb-3">
-            <div className="w-8 h-8 rounded-lg bg-[#EEF2FF] dark:bg-indigo-950/40 text-[#4F46E5] flex items-center justify-center shrink-0 border border-indigo-200/60">
+            <div className="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-[#0284C7] dark:text-sky-400 flex items-center justify-center shrink-0 border border-sky-200/70 dark:border-sky-900/40">
               <SlidersHorizontal className="w-4 h-4" />
             </div>
             <div>
@@ -765,7 +765,7 @@ export const Settings: React.FC = () => {
                 required
                 value={openingStock4kg}
                 onChange={(e) => setOpeningStock4kg(parseInt(e.target.value) || 0)}
-                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
               />
             </div>
 
@@ -778,7 +778,7 @@ export const Settings: React.FC = () => {
                 required
                 value={openingStock12kg}
                 onChange={(e) => setOpeningStock12kg(parseInt(e.target.value) || 0)}
-                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
               />
             </div>
 
@@ -791,7 +791,7 @@ export const Settings: React.FC = () => {
                 required
                 value={openingStock17kg}
                 onChange={(e) => setOpeningStock17kg(parseInt(e.target.value) || 0)}
-                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
               />
             </div>
 
@@ -804,7 +804,7 @@ export const Settings: React.FC = () => {
                 required
                 value={openingStock21kg}
                 onChange={(e) => setOpeningStock21kg(parseInt(e.target.value) || 0)}
-                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
               />
             </div>
 
@@ -817,7 +817,7 @@ export const Settings: React.FC = () => {
                 required
                 value={openingStock33kg}
                 onChange={(e) => setOpeningStock33kg(parseInt(e.target.value) || 0)}
-                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/10"
               />
             </div>
           </div>
@@ -973,7 +973,7 @@ export const Settings: React.FC = () => {
         {/* Section 8: Multi-Administrator Access Control */}
         <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-6 rounded-2xl shadow-xs space-y-4">
           <div className="flex items-center gap-3 border-b border-[#F1F5F9] dark:border-[#262626] pb-3">
-            <div className="w-8 h-8 rounded-lg bg-[#EEF2FF] dark:bg-indigo-950/40 text-[#4F46E5] flex items-center justify-center shrink-0 border border-indigo-200/60">
+            <div className="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-[#0284C7] dark:text-sky-400 flex items-center justify-center shrink-0 border border-sky-200/70 dark:border-sky-900/40">
               <ShieldCheck className="w-4 h-4" />
             </div>
             <div>

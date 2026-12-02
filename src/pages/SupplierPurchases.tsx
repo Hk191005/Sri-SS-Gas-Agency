@@ -1386,7 +1386,7 @@ export const SupplierPurchases: React.FC = () => {
                             extractedData.document_type === 'supplier_tax_invoice'
                               ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border border-blue-200 dark:border-blue-900'
                               : extractedData.document_type === 'supplier_dc_memo'
-                              ? 'bg-purple-50 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300 border border-purple-200 dark:border-purple-900'
+                              ? 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950/50 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-900'
                               : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-900'
                           }`}
                         >

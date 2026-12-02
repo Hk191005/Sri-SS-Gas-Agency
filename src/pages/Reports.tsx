@@ -545,7 +545,7 @@ export const Reports: React.FC = () => {
       </div>
 
       {/* Report Type Selector Tabs */}
-      <div className="flex items-center gap-2 border-b border-[#E5E5E5] dark:border-[#2A2A2A] pb-2 overflow-x-auto scrollbar-none text-xs font-black">
+      <div className="flex items-center gap-2 border-b border-[#E5E5E5] dark:border-[#2A2A2A] pb-2 overflow-x-auto lg:flex-wrap lg:overflow-visible scrollbar-none text-xs font-black">
         {[
           { id: 'financial', label: 'Financial P&L & Cash Flow', icon: TrendingUp },
           { id: 'sales', label: 'Customer Sales', icon: ShoppingBag },
@@ -806,7 +806,12 @@ export const Reports: React.FC = () => {
               <div className="space-y-2">
                 {[
                   ['Total Sales Revenue (Gross)', financialSummary.gross_sales_revenue],
-                  ['Sales Returns & Discounts', -(financialSummary.sales_returns + financialSummary.sales_discounts)],
+                  [
+                    'Sales Returns & Discounts',
+                    financialSummary.sales_returns + financialSummary.sales_discounts > 0
+                      ? -(financialSummary.sales_returns + financialSummary.sales_discounts)
+                      : 0,
+                  ],
                   ['Net Sales', financialSummary.net_sales, true],
                   ['Total Supplier Purchases (Gas, Excl. Deposits)', financialSummary.total_supplier_purchases],
                   ['Cost of Goods Sold (COGS)', financialSummary.cost_of_goods_sold],

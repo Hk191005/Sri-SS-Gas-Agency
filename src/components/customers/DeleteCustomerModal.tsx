@@ -30,15 +30,6 @@ export const DeleteCustomerModal: React.FC<DeleteCustomerModalProps> = ({
     deliveries: number;
   }>({ purchases: 0, payments: 0, deposits: 0, deliveries: 0 });
 
-  useEffect(() => {
-    if (isOpen && customer) {
-      checkDependencies(customer.id);
-    } else {
-      setErrorMsg('');
-      setDeleting(false);
-    }
-  }, [isOpen, customer]);
-
   const checkDependencies = async (customerId: string) => {
     setLoadingDependencies(true);
     setErrorMsg('');
@@ -63,6 +54,15 @@ export const DeleteCustomerModal: React.FC<DeleteCustomerModalProps> = ({
       setLoadingDependencies(false);
     }
   };
+
+  useEffect(() => {
+    if (isOpen && customer) {
+      checkDependencies(customer.id);
+    } else {
+      setErrorMsg('');
+      setDeleting(false);
+    }
+  }, [isOpen, customer]);
 
   if (!isOpen || !customer) return null;
 

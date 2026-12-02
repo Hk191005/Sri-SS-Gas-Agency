@@ -9,7 +9,17 @@ import { supabase, isSupabaseConfigured, SupabaseNotConfiguredError } from './su
 import { getPurchases, getPayments, getDeposits, getCylinderTypes, getMonthlyInventoryReport, getTodayKolkataDate } from './db';
 import { getSupplierPurchases, getSupplierCylinderDeposits } from './supplierDb';
 import { getExpenses } from './expenseDb';
-import type { FinancialReportSummary } from '../types/database.types';
+import type {
+  FinancialReportSummary,
+  Purchase,
+  Payment,
+  Deposit,
+  CylinderType,
+  SupplierPurchase,
+  SupplierCylinderDeposit,
+  Expense,
+  MonthlyInventoryItem,
+} from '../types/database.types';
 
 function assertBackendAccess() {
   if (!isSupabaseConfigured()) {
@@ -113,6 +123,18 @@ export interface FinancialReportFilters {
   paymentStatus?: string;
 }
 
+export interface FinancialReportDatasets {
+  filters: FinancialReportFilters;
+  purchases: Purchase[];
+  payments: Payment[];
+  deposits: Deposit[];
+  cylinderTypes: CylinderType[];
+  suppPurchases: SupplierPurchase[];
+  suppDeposits: SupplierCylinderDeposit[];
+  expenses: Expense[];
+  inventoryItems: MonthlyInventoryItem[];
+}
+
 export async function getFinancialReport(filters: FinancialReportFilters): Promise<FinancialReportSummary> {
   assertBackendAccess();
 
@@ -163,7 +185,6 @@ export async function getFinancialReport(filters: FinancialReportFilters): Promi
     }
   }
 
-  // Reconciled client-side calculation from verified source records (no invented costs)
   const [purchases, payments, deposits, cylinderTypes, suppPurchases, suppDepRes, expRes, invReport] =
     await Promise.all([
       getPurchases(),
@@ -176,6 +197,21 @@ export async function getFinancialReport(filters: FinancialReportFilters): Promi
       getMonthlyInventoryReport(filters.startDate, filters.endDate),
     ]);
 
+  return computeFinancialReportFromDatasets({
+    filters,
+    purchases,
+    payments,
+    deposits,
+    cylinderTypes,
+    suppPurchases,
+    suppDeposits: suppDepRes.deposits,
+    expenses: expRes.expenses,
+    inventoryItems: invReport.items,
+  });
+}
+
+export function computeFinancialReportFromDatasets(input: FinancialReportDatasets): FinancialReportSummary {
+  const { filters, purchases, payments, deposits, cylinderTypes, suppPurchases, suppDeposits, expenses, inventoryItems } = input;
   const { startDate, endDate } = filters;
 
   const matchesCustomer = (cid?: string | null) =>
@@ -239,12 +275,18 @@ export async function getFinancialReport(filters: FinancialReportFilters): Promi
         : Number(p.total_gas_amount || 0);
 
     if (p.status === 'cancelled') {
-      salesReturns += Number(p.return_amount ?? itemSum);
-    } else {
       const disc = Number(p.discount_amount || 0);
+      const retVal = Number(p.return_amount || itemSum);
       grossSales += itemSum + disc;
       salesDiscounts += disc;
-      netSales += itemSum - Number(p.return_amount || 0);
+      salesReturns += retVal;
+    } else {
+      const disc = Number(p.discount_amount || 0);
+      const partialRet = Number(p.return_amount || 0);
+      grossSales += itemSum + disc;
+      salesDiscounts += disc;
+      salesReturns += partialRet;
+      netSales += Math.max(0, itemSum - partialRet);
       matchingItems.forEach((it) => {
         soldQtyByType.set(it.cylinder_type_id, (soldQtyByType.get(it.cylinder_type_id) || 0) + Number(it.quantity || 0));
       });
@@ -278,8 +320,9 @@ export async function getFinancialReport(filters: FinancialReportFilters): Promi
   );
 
   // 4. Operating Expenses vs Personal Expenses vs Loan Principal
-  const filteredExpenses = expRes.expenses.filter(
+  const filteredExpenses = expenses.filter(
     (e) =>
+      !e.is_cancelled &&
       e.expense_date >= startDate &&
       e.expense_date <= endDate &&
       (!filters.expenseCategory || filters.expenseCategory === 'all' || e.category === filters.expenseCategory)
@@ -333,14 +376,14 @@ export async function getFinancialReport(filters: FinancialReportFilters): Promi
   );
 
   const supplierDepositsRefundable = roundINR(
-    suppDepRes.deposits
+    suppDeposits
       .filter((d) => (d.status === 'open' || d.status === 'partially_settled') && d.deposit_date <= endDate && matchesSupplier(d.supplier_name))
       .reduce((s, d) => s + Number(d.outstanding_deposit || 0), 0)
   );
 
   // 7. Inventory Valuation (closing full qty * weighted avg cost)
   const inventoryValuation = roundINR(
-    invReport.items
+    inventoryItems
       .filter((it) => matchesCylType(it.cylinder_type_id))
       .reduce((s, it) => {
         const wac = wacMap.get(it.cylinder_type_id) ?? 0;
@@ -355,7 +398,7 @@ export async function getFinancialReport(filters: FinancialReportFilters): Promi
   const depCashIn = deposits
     .filter((d) => (d.status === 'held' || d.status === 'given') && d.transaction_date >= startDate && d.transaction_date <= endDate && matchesCustomer(d.customer_id))
     .reduce((s, d) => s + Number(d.amount || 0), 0);
-  const supDepRefundIn = suppDepRes.deposits
+  const supDepRefundIn = suppDeposits
     .filter((d) => matchesSupplier(d.supplier_name))
     .flatMap((d) => d.settlements || [])
     .filter((st) => (st.settlement_type === 'cash_refund' || st.settlement_type === 'bank_refund') && st.settlement_date >= startDate && st.settlement_date <= endDate)
@@ -369,7 +412,8 @@ export async function getFinancialReport(filters: FinancialReportFilters): Promi
     .filter((py) => py.payment_date >= startDate && py.payment_date <= endDate)
     .reduce((s, py) => s + Number(py.amount || 0), 0);
 
-  const expCashOut = filteredExpenses
+  const expCashOut = expenses
+    .filter((e) => !e.is_cancelled && (!filters.expenseCategory || filters.expenseCategory === 'all' || e.category === filters.expenseCategory))
     .flatMap((e) => e.payments || [])
     .filter((ep) => ep.payment_date >= startDate && ep.payment_date <= endDate)
     .reduce((s, ep) => s + Number(ep.amount || 0), 0);

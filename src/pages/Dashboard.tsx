@@ -308,7 +308,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onOpenQuickAction }) => {
         <MetricCard
           title="Supplier Balance"
           value={<AnimatedNumber value={stats.supplierOutstanding} prefix="₹" />}
-          subtitle="SUPERGAS payables"
+          subtitle="Supplier invoice payables"
           icon={<Building2 className="w-5 h-5" />}
           variant="orange"
           loading={loadingStats}

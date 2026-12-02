@@ -1736,15 +1736,13 @@ BEGIN
 
   -- 1. Sales Revenue, Discounts, Returns (Accrual by purchase_date)
   SELECT
-    COALESCE(SUM(CASE WHEN p.status <> 'cancelled' THEN p.total_gas_amount + p.discount_amount ELSE 0 END), 0),
-    COALESCE(SUM(CASE WHEN p.status <> 'cancelled' THEN p.discount_amount ELSE 0 END), 0),
-    COALESCE(SUM(CASE WHEN p.status = 'cancelled' THEN p.return_amount ELSE p.return_amount END), 0),
-    COALESCE(SUM(CASE WHEN p.status <> 'cancelled' THEN p.total_gas_amount ELSE 0 END), 0)
+    COALESCE(SUM(p.total_gas_amount + p.discount_amount), 0),
+    COALESCE(SUM(p.discount_amount), 0),
+    COALESCE(SUM(CASE WHEN p.status = 'cancelled' THEN COALESCE(NULLIF(p.return_amount, 0), p.total_gas_amount) ELSE p.return_amount END), 0),
+    COALESCE(SUM(CASE WHEN p.status <> 'cancelled' THEN GREATEST(0, p.total_gas_amount - p.return_amount) ELSE 0 END), 0)
   INTO v_gross_sales, v_sales_discounts, v_sales_returns, v_net_sales
   FROM public.purchases p
   WHERE p.purchase_date BETWEEN v_start AND v_end;
-
-  v_net_sales := GREATEST(0, v_net_sales - v_sales_returns);
 
   -- 2. Supplier Gas Purchases (excluding refundable deposits and cancelled bills)
   SELECT COALESCE(SUM(sp.total_amount - sp.deposit_total), 0)

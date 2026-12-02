@@ -16,10 +16,10 @@
  */
 
 import { jsPDF } from 'jspdf';
-import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { createServer } from 'vite';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -185,10 +185,6 @@ const testDocuments = [
 const SAMPLE_REAL_JPEG =
   'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 
-// Sample genuine 200x100 Blue PNG Image bytes in base64 format for aspect ratio test
-const SAMPLE_REAL_PNG =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-
 let passed = 0;
 let failed = 0;
 
@@ -203,6 +199,13 @@ function assertTest(condition, name, details = '') {
 }
 
 async function runTestSuite() {
+  const vite = await createServer({
+    configFile: false,
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  try {
   console.log('================================================================');
   console.log('SRI SS GAS AGENCY — BULK CUSTOMER PROOF PDF EXPORT VERIFICATION');
   console.log('================================================================\n');
@@ -279,8 +282,12 @@ async function runTestSuite() {
 
   // --- 4. ASPECT RATIO PRESERVATION CALCULATION ---
   console.log('\n--- 4. ASPECT RATIO PRESERVATION ---');
-  // Import calculateFitDimensions from implementation
-  const { calculateFitDimensions } = await import('./src/lib/customerProofsPdfExport.ts');
+  // Import calculateFitDimensions from implementation via Vite SSR resolver
+  const {
+    calculateFitDimensions,
+    renderCustomerInfoPage,
+    renderCustomerProofDocumentPage,
+  } = await vite.ssrLoadModule('/src/lib/customerProofsPdfExport.ts');
 
   // Case A: Landscape image (4000x2000, 2:1) in a 180x140 bounding box
   const fitLandscape = calculateFitDimensions(4000, 2000, 180, 140);
@@ -308,8 +315,6 @@ async function runTestSuite() {
 
   // --- 5. PDF GENERATION & TWO-PAGES-PER-CUSTOMER INVARIANT ---
   console.log('\n--- 5. PDF GENERATION & 2-PAGES-PER-CUSTOMER INVARIANT ---');
-  const { renderCustomerInfoPage, renderCustomerProofDocumentPage, generateBulkCustomerProofPdf } =
-    await import('./src/lib/customerProofsPdfExport.ts');
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const totalActive = sorted.length; // 5
@@ -431,7 +436,7 @@ async function runTestSuite() {
 
   // --- 6. AUTHORIZATION SECURITY AUDIT ---
   console.log('\n--- 6. AUTHORIZATION & SECURITY INTEGRITY ---');
-  const { AGENCY_BRANDING } = await import('./src/lib/constants.ts');
+  const { AGENCY_BRANDING } = await vite.ssrLoadModule('/src/lib/constants.ts');
 
   const adminEmails = AGENCY_BRANDING.ADMIN_EMAILS.map((e) => e.toLowerCase());
   assertTest(
@@ -484,7 +489,7 @@ async function runTestSuite() {
   );
 
   assertTest(
-    modalContent.includes('progress.percent') && modalContent.includes('Generating Production PDF Dossier'),
+    modalContent.includes('progress.percent') && modalContent.includes('Generating Selective Customer PDF Dossier'),
     'Modal displays real-time progress bar with percent and status while fetching and generating',
     'Progress bar and current customer indicator implemented'
   );
@@ -501,6 +506,9 @@ async function runTestSuite() {
 
   if (failed > 0) {
     process.exit(1);
+  }
+  } finally {
+    await vite.close();
   }
 }
 

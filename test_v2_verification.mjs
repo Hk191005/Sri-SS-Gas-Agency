@@ -303,6 +303,22 @@ try {
     return `${assetFiles.length} dist asset files scanned clean`;
   });
 
+  await check('Zero vulnerable xlsx dependency remains and zero-dep OOXML generator builds valid .xlsx ZIP', async () => {
+    const pkg = JSON.parse(readText('package.json'));
+    assert.equal(Boolean(pkg.dependencies?.xlsx), false, 'xlsx must be uninstalled from package.json');
+    const ooxml = await vite.ssrLoadModule('/src/lib/ooxmlWorkbook.ts');
+    const bytes = ooxml.buildXlsxBytes([
+      { name: 'Summary', headers: ['Code', 'Total'], rows: [['SP-1', 1200], ['=CMD()', 0]], colWidths: [15, 15] },
+      { name: 'Items', headers: ['Size'], rows: [['12KG']] },
+    ]);
+    assert.equal(bytes[0], 0x50); // 'P'
+    assert.equal(bytes[1], 0x4b); // 'K'
+    const text = Buffer.from(bytes).toString('utf8');
+    assert.match(text, /xl\/workbook\.xml/);
+    assert.match(text, /&apos;=CMD\(\)/);
+    return `valid PKZIP OOXML (${bytes.length} bytes), formula neutralized`;
+  });
+
   await check('V2 SQL migrations & non-destructive rollback scripts exist for Phase 0-6 schema', () => {
     assert.equal(fs.existsSync(path.join(root, 'supabase/migrations/20261202000001_v2_security_search_and_export_hardening.sql')), true);
     assert.equal(fs.existsSync(path.join(root, 'supabase/migrations/20261202000002_v2_inventory_supplier_expenses_and_finance.sql')), true);

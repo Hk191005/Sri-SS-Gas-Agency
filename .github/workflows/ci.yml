@@ -48,7 +48,11 @@ jobs:
       - name: Run V2 unit, financial & security tests
         run: |
           node test_hardening_verification.mjs
+          node test_bulk_customer_proof_export.mjs
           node test_v2_verification.mjs
 
-      - name: Dependency audit (critical gate)
-        run: npm audit --audit-level=critical
+      - name: Production dependency vulnerability gate
+        run: npm audit --omit=dev
+
+      - name: Full workspace dependency audit (high/critical gate)
+        run: npm audit --audit-level=high

@@ -110,9 +110,9 @@ async function extractTextFromPdfFile(file: File): Promise<string> {
         const buffer = reader.result as ArrayBuffer;
         const decoder = new TextDecoder('utf-8');
         const text = decoder.decode(buffer);
-        const cleaned = text.replace(/[\x00-\x09\x0B-\x1F\x7F-\x9F]/g, ' ');
+        const cleaned = text.replace(/\p{Cc}+/gu, ' ');
         resolve(cleaned);
-      } catch (e) {
+      } catch {
         resolve('');
       }
     };

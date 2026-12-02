@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import { buildXlsxBlob } from './ooxmlWorkbook';
 import { jsPDF } from 'jspdf';
 import type { SupplierPurchase, CylinderType } from '../types/database.types';
 
@@ -125,59 +125,77 @@ export function exportSupplierPurchasesExcel(
     });
   });
 
-  // Build Workbook
-  const workbook = XLSX.utils.book_new();
-
-  const wsSummary = XLSX.utils.json_to_sheet(summaryData);
-  const wsItems = XLSX.utils.json_to_sheet(itemsData.length > 0 ? itemsData : [{ 'Notice': 'No line items recorded' }]);
-  const wsPayments = XLSX.utils.json_to_sheet(paymentsData.length > 0 ? paymentsData : [{ 'Notice': 'No payments recorded' }]);
-
-  // Set column widths for optimal legibility
-  wsSummary['!cols'] = [
-    { wch: 15 }, // Purchase Code
-    { wch: 25 }, // Supplier Name
-    { wch: 16 }, // Invoice Number
-    { wch: 14 }, // Invoice Date
-    { wch: 14 }, // Source
-    { wch: 14 }, // Status
-    { wch: 15 }, // Subtotal
-    { wch: 14 }, // Tax
-    { wch: 16 }, // Total
-    { wch: 16 }, // Paid
-    { wch: 16 }, // Outstanding
-    { wch: 40 }, // Cylinder Items Summary
-    { wch: 30 }, // Notes
-    { wch: 22 }, // Created At
+  const summaryHeaders = [
+    'Purchase Code',
+    'Supplier Name',
+    'Invoice Number',
+    'Invoice Date',
+    'Source',
+    'Status',
+    'Subtotal (INR)',
+    'GST / Tax (INR)',
+    'Total Amount (INR)',
+    'Amount Paid (INR)',
+    'Outstanding (INR)',
+    'Cylinder Items Summary',
+    'Notes',
+    'Created At',
   ];
+  const summaryRows = summaryData.map((row) => summaryHeaders.map((h) => (row as Record<string, any>)[h]));
 
-  wsItems['!cols'] = [
-    { wch: 15 }, // Purchase Code
-    { wch: 25 }, // Supplier Name
-    { wch: 16 }, // Invoice Number
-    { wch: 14 }, // Invoice Date
-    { wch: 20 }, // Cylinder Type
-    { wch: 12 }, // Quantity
-    { wch: 22 }, // Unit Buying Price
-    { wch: 14 }, // Line Tax
-    { wch: 16 }, // Line Total
+  const itemHeaders = [
+    'Purchase Code',
+    'Supplier Name',
+    'Invoice Number',
+    'Invoice Date',
+    'Cylinder Type',
+    'Quantity',
+    'Unit Buying Price (INR)',
+    'Line Tax (INR)',
+    'Line Total (INR)',
   ];
+  const itemRows =
+    itemsData.length > 0
+      ? itemsData.map((row) => itemHeaders.map((h) => row[h]))
+      : [['No line items recorded']];
 
-  wsPayments['!cols'] = [
-    { wch: 15 }, // Purchase Code
-    { wch: 25 }, // Supplier Name
-    { wch: 16 }, // Invoice Number
-    { wch: 14 }, // Payment Date
-    { wch: 18 }, // Payment Method
-    { wch: 18 }, // Amount Paid
-    { wch: 30 }, // Notes / Reference
+  const paymentHeaders = [
+    'Purchase Code',
+    'Supplier Name',
+    'Invoice Number',
+    'Payment Date',
+    'Payment Method',
+    'Amount Paid (INR)',
+    'Notes / Reference',
   ];
+  const paymentRows =
+    paymentsData.length > 0
+      ? paymentsData.map((row) => paymentHeaders.map((h) => row[h]))
+      : [['No payments recorded']];
 
-  XLSX.utils.book_append_sheet(workbook, wsSummary, 'Purchase Summary');
-  XLSX.utils.book_append_sheet(workbook, wsItems, 'Purchase Items');
-  XLSX.utils.book_append_sheet(workbook, wsPayments, 'Supplier Payments');
+  // Generate genuine OOXML binary workbook without vulnerable third-party XLSX dependencies
+  const xlsxBlob = buildXlsxBlob([
+    {
+      name: 'Purchase Summary',
+      headers: summaryHeaders,
+      rows: summaryRows,
+      colWidths: [15, 25, 16, 14, 14, 14, 15, 14, 16, 16, 16, 40, 30, 22],
+    },
+    {
+      name: 'Purchase Items',
+      headers: itemsData.length > 0 ? itemHeaders : ['Notice'],
+      rows: itemRows,
+      colWidths: [15, 25, 16, 14, 20, 12, 22, 14, 16],
+    },
+    {
+      name: 'Supplier Payments',
+      headers: paymentsData.length > 0 ? paymentHeaders : ['Notice'],
+      rows: paymentRows,
+      colWidths: [15, 25, 16, 14, 18, 18, 30],
+    },
+  ]);
 
-  // Generate genuine OOXML binary workbook
-  XLSX.writeFile(workbook, `SRI_SS_GAS_Supplier_Purchases_${exportDateStr}.xlsx`, { bookType: 'xlsx' });
+  triggerDownload(xlsxBlob, `SRI_SS_GAS_Supplier_Purchases_${exportDateStr}.xlsx`);
 }
 
 // -------------------------------------------------------------

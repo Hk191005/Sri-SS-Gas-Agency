@@ -1954,6 +1954,36 @@ export async function getMonthlyInventoryReport(
 
   const movements = movementsRes.data || [];
 
+  return computeMonthlyInventoryFromDatasets({
+    startDate,
+    endDate,
+    types,
+    purchases,
+    deliveries,
+    openingBalances,
+    suppPurchases,
+    movements,
+  });
+}
+
+export function computeMonthlyInventoryFromDatasets(input: {
+  startDate: string;
+  endDate: string;
+  types: CylinderType[];
+  purchases: Purchase[];
+  deliveries: Delivery[];
+  openingBalances: InventoryOpeningBalance[];
+  suppPurchases: Awaited<ReturnType<typeof getSupplierPurchases>>;
+  movements: Array<{
+    cylinder_type_id?: string | null;
+    movement_date?: string | null;
+    notes?: string | null;
+    quantity?: number | null;
+    movement_type?: string | null;
+  }>;
+}): { start_date: string; end_date: string; items: MonthlyInventoryItem[]; source: 'computed_fallback' } {
+  const { startDate, endDate, types, purchases, deliveries, openingBalances, suppPurchases, movements } = input;
+
   const items: MonthlyInventoryItem[] = types.map((type) => {
     const openingRec = openingBalances.find((b) => b.cylinder_type_id === type.id);
     const baseFull = openingRec ? openingRec.opening_full_quantity : 0;

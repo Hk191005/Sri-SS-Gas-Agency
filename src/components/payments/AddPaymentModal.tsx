@@ -47,14 +47,6 @@ export const AddPaymentModal: React.FC<AddPaymentModalProps> = ({
     }
   }, [isOpen, preselectedCustomerId, currentOutstanding]);
 
-  useEffect(() => {
-    if (selectedCustomerId) {
-      loadOutstanding(selectedCustomerId);
-    } else {
-      setCalculatedDue(0);
-    }
-  }, [selectedCustomerId]);
-
   const loadOutstanding = async (cust: string) => {
     try {
       const fin = await getCustomerFinancials(cust);
@@ -66,6 +58,14 @@ export const AddPaymentModal: React.FC<AddPaymentModalProps> = ({
       console.error('Failed to get customer outstanding', e);
     }
   };
+
+  useEffect(() => {
+    if (selectedCustomerId) {
+      loadOutstanding(selectedCustomerId);
+    } else {
+      setCalculatedDue(0);
+    }
+  }, [selectedCustomerId]);
 
   if (!isOpen) return null;
 

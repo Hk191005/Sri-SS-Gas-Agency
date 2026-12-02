@@ -37,12 +37,6 @@ export const EditOpeningStockModal: React.FC<EditOpeningStockModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  useEffect(() => {
-    if (isOpen) {
-      loadData();
-    }
-  }, [isOpen]);
-
   const loadData = async () => {
     setLoading(true);
     setErrorMsg('');
@@ -85,6 +79,12 @@ export const EditOpeningStockModal: React.FC<EditOpeningStockModalProps> = ({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (isOpen) {
+      loadData();
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

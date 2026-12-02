@@ -18,11 +18,11 @@ export const Button: React.FC<ButtonProps> = ({
   className = '',
   ...props
 }) => {
-  const baseClasses = 'inline-flex items-center justify-center font-bold rounded-xl transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus:outline-none focus:ring-2 focus:ring-[#E31B23]/40 btn-press disabled:opacity-50 disabled:pointer-events-none disabled:active:scale-100 cursor-pointer select-none';
+  const baseClasses = 'inline-flex items-center justify-center font-bold rounded-xl transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-[#E31B23]/60 btn-press disabled:opacity-50 disabled:pointer-events-none disabled:active:scale-100 cursor-pointer select-none';
 
   const sizeClasses = {
-    sm: 'text-xs px-3 py-1.5 min-h-[36px] gap-1.5',
-    md: 'text-xs px-4 py-2.5 min-h-[40px] sm:min-h-[44px] gap-2',
+    sm: 'text-xs px-3 py-2 min-h-[40px] gap-1.5',
+    md: 'text-xs px-4 py-2.5 min-h-[44px] gap-2',
     lg: 'text-sm px-5 py-3 min-h-[48px] gap-2.5',
   };
 

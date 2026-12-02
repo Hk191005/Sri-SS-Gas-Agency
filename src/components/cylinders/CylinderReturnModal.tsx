@@ -33,12 +33,6 @@ export const CylinderReturnModal: React.FC<CylinderReturnModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  useEffect(() => {
-    if (isOpen) {
-      loadData();
-    }
-  }, [isOpen]);
-
   const loadData = async () => {
     try {
       setSelectedCustomerId(preselectedCustomerId || '');
@@ -52,6 +46,12 @@ export const CylinderReturnModal: React.FC<CylinderReturnModalProps> = ({
       console.error(e);
     }
   };
+
+  useEffect(() => {
+    if (isOpen) {
+      loadData();
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
