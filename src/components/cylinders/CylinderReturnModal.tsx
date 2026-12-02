@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import type { Customer, CylinderType } from '../../types/database.types';
-import { getCustomers, getCylinderTypes, recordCylinderReturn } from '../../lib/db';
+import type { CylinderType } from '../../types/database.types';
+import { getCylinderTypes, recordCylinderReturn, getTodayKolkataDate } from '../../lib/db';
 import { useToast } from '../../context/ToastContext';
 import { useModalEscape } from '../../hooks/useModalEscape';
 import { ModalPortal } from '../common/ModalPortal';
+import { SearchableCustomerSelect } from '../customers/SearchableCustomerSelect';
 import { X, RotateCcw, Save, AlertCircle } from 'lucide-react';
 
 interface CylinderReturnModalProps {
@@ -21,11 +22,11 @@ export const CylinderReturnModal: React.FC<CylinderReturnModalProps> = ({
 }) => {
   useModalEscape(isOpen, onClose);
   const { showSuccess, showError } = useToast();
-  const [customers, setCustomers] = useState<Customer[]>([]);
   const [cylinderTypes, setCylinderTypes] = useState<CylinderType[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState(preselectedCustomerId || '');
   const [selectedTypeId, setSelectedTypeId] = useState('');
   const [quantity, setQuantity] = useState<number>(1);
+  const [returnDate, setReturnDate] = useState<string>(getTodayKolkataDate());
   const [condition, setCondition] = useState<'good' | 'damaged' | 'needs_inspection'>('good');
   const [notes, setNotes] = useState('');
 
@@ -40,14 +41,7 @@ export const CylinderReturnModal: React.FC<CylinderReturnModalProps> = ({
 
   const loadData = async () => {
     try {
-      const custRes = await getCustomers({ activeOnly: true, limit: 500 });
-      setCustomers(custRes.customers);
-      if (preselectedCustomerId) {
-        setSelectedCustomerId(preselectedCustomerId);
-      } else if (custRes.customers.length > 0) {
-        setSelectedCustomerId(custRes.customers[0].id);
-      }
-
+      setSelectedCustomerId(preselectedCustomerId || '');
       const types = await getCylinderTypes();
       setCylinderTypes(types);
       if (types.length > 0) {
@@ -82,12 +76,13 @@ export const CylinderReturnModal: React.FC<CylinderReturnModalProps> = ({
         cylinder_type_id: selectedTypeId,
         quantity: Math.max(1, Number(quantity)),
         condition,
+        return_date: returnDate,
         notes: notes.trim() || undefined,
       });
 
       onSuccess();
       onClose();
-      showSuccess('Cylinder return recorded successfully!');
+      showSuccess('Cylinder return recorded and synchronized with inventory!');
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to record cylinder return.');
       showError(err.message || 'Failed to record cylinder return');
@@ -108,7 +103,7 @@ export const CylinderReturnModal: React.FC<CylinderReturnModalProps> = ({
             </h2>
             <p className="text-xs font-semibold text-[#525252] dark:text-[#D4D4D4] mt-0.5">SRI SS GAS AGENCY Inventory</p>
           </div>
-          <button onClick={onClose} className="text-[#737373] hover:text-[#171717] dark:hover:text-white p-1.5 rounded-lg hover:bg-[#FAFAFA] dark:hover:bg-[#1F1F1F]">
+          <button type="button" onClick={onClose} className="text-[#737373] hover:text-[#171717] dark:hover:text-white p-1.5 rounded-lg hover:bg-[#FAFAFA] dark:hover:bg-[#1F1F1F]">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -123,25 +118,20 @@ export const CylinderReturnModal: React.FC<CylinderReturnModalProps> = ({
           )}
 
           <div>
-            <label className="block text-xs font-extrabold text-[#525252] dark:text-[#D4D4D4] mb-1">
+            <label htmlFor="return-customer-search" className="block text-xs font-extrabold text-[#525252] dark:text-[#D4D4D4] mb-1">
               Customer <span className="text-[#DC2626]">*</span>
             </label>
-            <select
+            <SearchableCustomerSelect
+              id="return-customer-search"
+              ariaLabel="Customer for cylinder return"
               required
               value={selectedCustomerId}
-              onChange={(e) => setSelectedCustomerId(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl text-xs font-bold text-[#171717] dark:text-white focus:border-[#E31B23] focus:outline-none"
-            >
-              <option value="">-- Select Customer --</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.customer_code} — {c.name} {c.company_name ? `(${c.company_name})` : ''}
-                </option>
-              ))}
-            </select>
+              onChange={(id) => setSelectedCustomerId(id)}
+              placeholder="Search customer by name, SSG ID, mobile or address..."
+            />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-extrabold text-[#525252] dark:text-[#D4D4D4] mb-1">
                 Cylinder Size <span className="text-[#DC2626]">*</span>
@@ -150,7 +140,7 @@ export const CylinderReturnModal: React.FC<CylinderReturnModalProps> = ({
                 required
                 value={selectedTypeId}
                 onChange={(e) => setSelectedTypeId(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl text-xs font-bold text-[#171717] dark:text-white focus:border-[#E31B23] focus:outline-none"
+                className="w-full px-3.5 py-2.5 min-h-[44px] bg-white dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl text-xs font-bold text-[#171717] dark:text-white focus:border-[#E31B23] focus:outline-none"
               >
                 {cylinderTypes.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -170,7 +160,20 @@ export const CylinderReturnModal: React.FC<CylinderReturnModalProps> = ({
                 required
                 value={quantity}
                 onChange={(e) => setQuantity(parseInt(e.target.value) || 1)}
-                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#171717] dark:text-white focus:border-[#E31B23] focus:outline-none"
+                className="w-full px-3.5 py-2.5 min-h-[44px] bg-white dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#171717] dark:text-white focus:border-[#E31B23] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-extrabold text-[#525252] dark:text-[#D4D4D4] mb-1">
+                Return Date <span className="text-[#DC2626]">*</span>
+              </label>
+              <input
+                type="date"
+                required
+                value={returnDate}
+                onChange={(e) => setReturnDate(e.target.value)}
+                className="w-full px-3.5 py-2.5 min-h-[44px] bg-white dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl text-xs font-bold text-[#171717] dark:text-white focus:border-[#E31B23] focus:outline-none"
               />
             </div>
           </div>

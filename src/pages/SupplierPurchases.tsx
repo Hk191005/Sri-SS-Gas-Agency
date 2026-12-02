@@ -10,15 +10,23 @@ import {
   getSupplierCompanies,
   createSupplierCompany,
   uploadSupplierBillFile,
+  getSupplierCylinderDeposits,
+  recordSupplierEmptyReturn,
 } from '../lib/supplierDb';
 import {
   exportSupplierPurchasesExcel,
   exportSupplierPurchasesPdf,
   exportSupplierPurchasesCsv,
 } from '../lib/supplierExport';
-import { getCylinderTypes, isValidUUID } from '../lib/db';
+import { getCylinderTypes, getAgencySettings, getTodayKolkataDate, isValidUUID } from '../lib/db';
 import { analyzeSupplierBill, type ExtractedBillData } from '../lib/ocr';
-import type { SupplierPurchase, CylinderType, SupplierCompany } from '../types/database.types';
+import type {
+  SupplierPurchase,
+  CylinderType,
+  SupplierCompany,
+  SupplierCylinderDeposit,
+  AgencySettings,
+} from '../types/database.types';
 import { useToast } from '../context/ToastContext';
 import { useModalEscape } from '../hooks/useModalEscape';
 import { ModalPortal } from '../components/common/ModalPortal';
@@ -49,14 +57,22 @@ interface PurchaseLineItem {
   quantity: number;
   unit_price: number;
   total_price: number;
+  empty_returned_qty: number;
+  empty_unreturned_qty: number;
+  deposit_per_cylinder: number;
+  deposit_amount: number;
 }
 
 const generateFallbackInvoiceNumber = (): string => `MAN-${Date.now().toString().slice(-6)}`;
 
 export const SupplierPurchases: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<'invoices' | 'deposits' | 'suppliers'>('invoices');
   const [purchases, setPurchases] = useState<SupplierPurchase[]>([]);
+  const [deposits, setDeposits] = useState<SupplierCylinderDeposit[]>([]);
+  const [depositsMigrationPending, setDepositsMigrationPending] = useState(false);
   const [cylinderTypes, setCylinderTypes] = useState<CylinderType[]>([]);
   const [supplierCompanies, setSupplierCompanies] = useState<SupplierCompany[]>([]);
+  const [agencySettings, setAgencySettings] = useState<AgencySettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
@@ -69,6 +85,23 @@ export const SupplierPurchases: React.FC = () => {
   const [entryMode, setEntryMode] = useState<'upload' | 'manual'>('upload');
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [selectedPurchase, setSelectedPurchase] = useState<SupplierPurchase | null>(null);
+
+  // Deposit Settlement Modal State
+  const [settlingDeposit, setSettlingDeposit] = useState<SupplierCylinderDeposit | null>(null);
+  const [settleReturnQty, setSettleReturnQty] = useState<number>(1);
+  const [settleType, setSettleType] = useState<'cash_refund' | 'bank_refund' | 'adjusted_against_purchase' | 'empty_returned_only'>('bank_refund');
+  const [settleAmount, setSettleAmount] = useState<number>(0);
+  const [settleDate, setSettleDate] = useState<string>(getTodayKolkataDate());
+  const [settleNotes, setSettleNotes] = useState('');
+
+  // Standalone Add Supplier Modal State
+  const [isAddSupplierModalOpen, setIsAddSupplierModalOpen] = useState(false);
+  const [newSupCompanyName, setNewSupCompanyName] = useState('');
+  const [newSupContact, setNewSupContact] = useState('');
+  const [newSupPhone, setNewSupPhone] = useState('');
+  const [newSupEmail, setNewSupEmail] = useState('');
+  const [newSupAddress, setNewSupAddress] = useState('');
+  const [newSupGstin, setNewSupGstin] = useState('');
 
   // Edit Modal State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -90,15 +123,17 @@ export const SupplierPurchases: React.FC = () => {
   useModalEscape(isEditModalOpen, () => setIsEditModalOpen(false));
   useModalEscape(isDeleteModalOpen, () => setIsDeleteModalOpen(false));
   useModalEscape(isPaymentModalOpen, () => setIsPaymentModalOpen(false));
+  useModalEscape(Boolean(settlingDeposit), () => setSettlingDeposit(null));
+  useModalEscape(isAddSupplierModalOpen, () => setIsAddSupplierModalOpen(false));
 
   // Export State
   const [isExportDropdownOpen, setIsExportDropdownOpen] = useState(false);
 
-  // Bill Entry Form State
+  // Bill Entry Form State (no hardcoded supplier defaults)
   const [uploadStep, setUploadStep] = useState<'select' | 'analyzing' | 'review'>('select');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [extractedData, setExtractedData] = useState<ExtractedBillData | null>(null);
-  const [supplierName, setSupplierName] = useState('SUPERGAS');
+  const [supplierName, setSupplierName] = useState('');
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [isAddingNewSupplier, setIsAddingNewSupplier] = useState(false);
   const [newSupplierContact, setNewSupplierContact] = useState('');
@@ -106,9 +141,12 @@ export const SupplierPurchases: React.FC = () => {
   const [newSupplierGstin, setNewSupplierGstin] = useState('');
 
   const [invoiceNumber, setInvoiceNumber] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split('T')[0]);
+  const [invoiceDate, setInvoiceDate] = useState(getTodayKolkataDate());
   const [taxAmount, setTaxAmount] = useState<number | ''>(0);
+  const [additionalCharges, setAdditionalCharges] = useState<number | ''>(0);
+  const [discountAmount, setDiscountAmount] = useState<number | ''>(0);
   const [amountPaid, setAmountPaid] = useState<number | ''>(0);
+  const [initialPaymentMethod, setInitialPaymentMethod] = useState<'bank_transfer' | 'upi' | 'cash' | 'other'>('bank_transfer');
   const [notes, setNotes] = useState('');
   const [items, setItems] = useState<PurchaseLineItem[]>([]);
 
@@ -119,21 +157,26 @@ export const SupplierPurchases: React.FC = () => {
   // Payment Modal State
   const [paymentAmount, setPaymentAmount] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<'bank_transfer' | 'upi' | 'cash' | 'other'>('bank_transfer');
-  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0]);
+  const [paymentDate, setPaymentDate] = useState(getTodayKolkataDate());
   const [paymentNotes, setPaymentNotes] = useState('');
 
   const loadData = async () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [list, cTypes, companies] = await Promise.all([
+      const [list, cTypes, companies, settings, depRes] = await Promise.all([
         getSupplierPurchases(),
         getCylinderTypes(),
         getSupplierCompanies(),
+        getAgencySettings().catch(() => null),
+        getSupplierCylinderDeposits().catch(() => ({ deposits: [], migrationPending: true })),
       ]);
       setPurchases(list);
       setCylinderTypes(cTypes);
       setSupplierCompanies(companies);
+      setAgencySettings(settings);
+      setDeposits(depRes.deposits);
+      setDepositsMigrationPending(depRes.migrationPending);
       if (companies.length > 0 && !selectedCompanyId) {
         setSelectedCompanyId(companies[0].id);
         setSupplierName(companies[0].company_name);
@@ -154,7 +197,17 @@ export const SupplierPurchases: React.FC = () => {
     if (ct.default_buying_price !== undefined && ct.default_buying_price > 0) {
       return ct.default_buying_price;
     }
-    switch (Math.round(ct.weight_kg)) {
+    const w = Math.round(ct.weight_kg);
+    if (agencySettings) {
+      if (w === 4 && agencySettings.default_buying_price_4kg > 0) return agencySettings.default_buying_price_4kg;
+      if (w === 12 && agencySettings.default_buying_price_12kg > 0) return agencySettings.default_buying_price_12kg;
+      if (w === 17 && agencySettings.default_buying_price_17kg > 0) return agencySettings.default_buying_price_17kg;
+      if (w === 21 && agencySettings.default_buying_price_21kg > 0) return agencySettings.default_buying_price_21kg;
+      if (w === 33 && agencySettings.default_buying_price_33kg && agencySettings.default_buying_price_33kg > 0) {
+        return agencySettings.default_buying_price_33kg;
+      }
+    }
+    switch (w) {
       case 4:
         return 600;
       case 12:
@@ -163,21 +216,41 @@ export const SupplierPurchases: React.FC = () => {
         return 2380;
       case 21:
         return 2940;
+      case 33:
+        return 4500;
       default:
-        return 1625;
+        return Math.round(ct.default_price * 0.9) || 0;
     }
+  };
+
+  const getDepositForCylinder = (ct: CylinderType): number => {
+    if (ct.default_deposit !== undefined && ct.default_deposit > 0) return ct.default_deposit;
+    const w = Math.round(ct.weight_kg);
+    if (agencySettings) {
+      if (w === 4) return agencySettings.default_deposit_4kg || 1000;
+      if (w === 12) return agencySettings.default_deposit_12kg || 2000;
+      if (w === 17) return agencySettings.default_deposit_17kg || 2500;
+      if (w === 21) return agencySettings.default_deposit_21kg || 3000;
+      if (w === 33) return agencySettings.default_deposit_33kg || 4000;
+    }
+    return 0;
   };
 
   // Initialize a default manual line item from loaded cylinder types
   const createDefaultLineItem = (types: CylinderType[]): PurchaseLineItem => {
     const firstType = types.length > 0 ? types[0] : null;
-    const bp = firstType ? getBuyingPriceForCylinder(firstType) : 600;
+    const bp = firstType ? getBuyingPriceForCylinder(firstType) : 0;
+    const qty = 10;
     return {
       cylinder_type_id: firstType ? firstType.id : '',
-      sizeLabel: firstType ? firstType.name : '4 kg Domestic',
-      quantity: 20,
+      sizeLabel: firstType ? firstType.name : 'Cylinder',
+      quantity: qty,
       unit_price: bp,
-      total_price: 20 * bp,
+      total_price: qty * bp,
+      empty_returned_qty: qty,
+      empty_unreturned_qty: 0,
+      deposit_per_cylinder: firstType ? getDepositForCylinder(firstType) : 0,
+      deposit_amount: 0,
     };
   };
 
@@ -188,17 +261,22 @@ export const SupplierPurchases: React.FC = () => {
     setExtractError('');
     setDuplicateWarning('');
     setInvoiceNumber(mode === 'manual' ? `INV-${Date.now().toString().slice(-4)}` : '');
-    setInvoiceDate(new Date().toISOString().split('T')[0]);
+    setInvoiceDate(getTodayKolkataDate());
     setNotes('');
     setTaxAmount(0);
-    setIsAddingNewSupplier(false);
+    setAdditionalCharges(0);
+    setDiscountAmount(0);
+    setAmountPaid(0);
+    setInitialPaymentMethod('bank_transfer');
 
     if (supplierCompanies.length > 0) {
+      setIsAddingNewSupplier(false);
       setSelectedCompanyId(supplierCompanies[0].id);
       setSupplierName(supplierCompanies[0].company_name);
     } else {
+      setIsAddingNewSupplier(true);
       setSelectedCompanyId('');
-      setSupplierName('SUPERGAS');
+      setSupplierName('');
     }
 
     if (mode === 'manual') {
@@ -225,24 +303,50 @@ export const SupplierPurchases: React.FC = () => {
     if (!matched) return;
 
     const bp = getBuyingPriceForCylinder(matched);
+    const dep = getDepositForCylinder(matched);
     setItems((prev) => {
       const copy = [...prev];
+      const cur = copy[index];
+      const unret = cur.empty_unreturned_qty || 0;
       copy[index] = {
-        ...copy[index],
+        ...cur,
         cylinder_type_id: matched.id,
         sizeLabel: matched.name,
         unit_price: bp,
-        total_price: (Number(copy[index].quantity) || 0) * bp,
+        total_price: (Number(cur.quantity) || 0) * bp,
+        deposit_per_cylinder: dep,
+        deposit_amount: unret * dep,
       };
       return copy;
     });
   };
 
-  const handleUpdateItem = (index: number, field: 'quantity' | 'unit_price', val: number) => {
+  const handleUpdateItem = (
+    index: number,
+    field: 'quantity' | 'unit_price' | 'empty_returned_qty' | 'empty_unreturned_qty' | 'deposit_per_cylinder',
+    val: number
+  ) => {
     setItems((prev) => {
       const updated = [...prev];
-      const target = { ...updated[index], [field]: val };
+      const target = { ...updated[index] };
+      if (field === 'quantity') {
+        target.quantity = Math.max(1, val);
+        if (target.empty_returned_qty > target.quantity) {
+          target.empty_returned_qty = target.quantity;
+        }
+        target.empty_unreturned_qty = Math.max(0, target.quantity - target.empty_returned_qty);
+      } else if (field === 'empty_returned_qty') {
+        target.empty_returned_qty = Math.min(target.quantity, Math.max(0, val));
+        target.empty_unreturned_qty = Math.max(0, target.quantity - target.empty_returned_qty);
+      } else if (field === 'empty_unreturned_qty') {
+        target.empty_unreturned_qty = Math.min(target.quantity - target.empty_returned_qty, Math.max(0, val));
+      } else if (field === 'deposit_per_cylinder') {
+        target.deposit_per_cylinder = Math.max(0, val);
+      } else {
+        target.unit_price = Math.max(0, val);
+      }
       target.total_price = (Number(target.quantity) || 0) * (Number(target.unit_price) || 0);
+      target.deposit_amount = (Number(target.empty_unreturned_qty) || 0) * (Number(target.deposit_per_cylinder) || 0);
       updated[index] = target;
       return updated;
     });
@@ -265,12 +369,20 @@ export const SupplierPurchases: React.FC = () => {
       p.items && p.items.length > 0
         ? p.items.map((it) => {
             const found = cylinderTypes.find((ct) => ct.id === it.cylinder_type_id);
+            const qty = it.quantity;
+            const ret = it.empty_returned_qty ?? 0;
+            const unret = it.empty_unreturned_qty ?? 0;
+            const depPer = it.deposit_per_cylinder ?? 0;
             return {
               cylinder_type_id: it.cylinder_type_id,
               sizeLabel: found ? found.name : 'Cylinder',
-              quantity: it.quantity,
+              quantity: qty,
               unit_price: Number(it.unit_price), // CRITICAL: PRESERVE EXACT HISTORICAL PRICE
-              total_price: Number(it.total_price || it.quantity * it.unit_price),
+              total_price: Number(it.total_price || qty * it.unit_price),
+              empty_returned_qty: ret,
+              empty_unreturned_qty: unret,
+              deposit_per_cylinder: depPer,
+              deposit_amount: unret * depPer,
             };
           })
         : [createDefaultLineItem(cylinderTypes)];
@@ -429,13 +541,28 @@ export const SupplierPurchases: React.FC = () => {
     return matchesSearch && matchesStatus;
   });
 
-  // Totals calculations
-  const totalPurchasesMonth = purchases.reduce((sum, p) => sum + p.total_amount, 0);
-  const totalPaidMonth = purchases.reduce((sum, p) => sum + p.amount_paid, 0);
-  const totalOutstandingPayable = purchases.reduce((sum, p) => sum + p.outstanding_amount, 0);
+  // Totals calculations (exclude cancelled purchases from financial KPIs)
+  const confirmedPurchases = purchases.filter((p) => p.status !== 'cancelled');
+  const totalPurchasesMonth = confirmedPurchases.reduce((sum, p) => sum + Number(p.total_amount || 0), 0);
+  const totalPaidMonth = confirmedPurchases.reduce((sum, p) => sum + Number(p.amount_paid || 0), 0);
+  const totalOutstandingPayable = confirmedPurchases.reduce((sum, p) => sum + Number(p.outstanding_amount || 0), 0);
+  const totalOutstandingDeposits = deposits
+    .filter((d) => d.status === 'open' || d.status === 'partially_settled')
+    .reduce((sum, d) => sum + Number(d.outstanding_deposit || 0), 0);
+  const totalPendingEmptyReturns = deposits
+    .filter((d) => d.status === 'open' || d.status === 'partially_settled')
+    .reduce((sum, d) => sum + Number(d.pending_return_qty || 0), 0);
 
   const subtotal = items.reduce((sum, it) => sum + it.total_price, 0);
-  const totalAmount = subtotal + Number(taxAmount || 0);
+  const depositTotal = items.reduce((sum, it) => sum + (it.empty_unreturned_qty * it.deposit_per_cylinder), 0);
+  const totalAmount = Math.max(
+    0,
+    subtotal +
+      Number(taxAmount || 0) +
+      Number(additionalCharges || 0) -
+      Number(discountAmount || 0) +
+      depositTotal
+  );
 
   // Upload & File Drop Handler
   const handleFileSelected = async (file: File) => {
@@ -451,13 +578,18 @@ export const SupplierPurchases: React.FC = () => {
       // Build editable items array using loaded cylinder types with Buying Price
       const mappedItems: PurchaseLineItem[] = extracted.items.map((it) => {
         const found = cylinderTypes.find((ct) => ct.name.toLowerCase().includes(it.cylinder_size.toLowerCase()));
-        const resolvedUnitPrice = it.unit_price > 0 ? it.unit_price : (found?.default_buying_price || 600);
+        const resolvedUnitPrice = it.unit_price > 0 ? it.unit_price : (found ? getBuyingPriceForCylinder(found) : 0);
+        const qty = Math.max(1, it.quantity);
         return {
           cylinder_type_id: found ? found.id : cylinderTypes[0]?.id || '',
           sizeLabel: it.cylinder_size,
-          quantity: Math.max(1, it.quantity),
+          quantity: qty,
           unit_price: resolvedUnitPrice,
-          total_price: Math.max(1, it.quantity) * resolvedUnitPrice,
+          total_price: qty * resolvedUnitPrice,
+          empty_returned_qty: qty,
+          empty_unreturned_qty: 0,
+          deposit_per_cylinder: found ? getDepositForCylinder(found) : 0,
+          deposit_amount: 0,
         };
       });
 
@@ -572,10 +704,14 @@ export const SupplierPurchases: React.FC = () => {
         purchase_source: entryMode === 'manual' ? 'manual' : 'ocr_upload',
         invoice_number: invoiceNumber.trim() || generateFallbackInvoiceNumber(),
         invoice_date: invoiceDate,
-        subtotal: subtotal,
+        subtotal,
         tax_amount: Number(taxAmount || 0),
+        additional_charges: Number(additionalCharges || 0),
+        discount_amount: Number(discountAmount || 0),
+        deposit_total: depositTotal,
         total_amount: totalAmount,
         amount_paid: Number(amountPaid || 0),
+        payment_method: initialPaymentMethod,
         notes: notes.trim() || undefined,
         bill_storage_path: storagePath,
         status: 'confirmed',
@@ -584,6 +720,9 @@ export const SupplierPurchases: React.FC = () => {
           quantity: Number(i.quantity),
           unit_price: Number(i.unit_price),
           total_price: Number(i.quantity * i.unit_price),
+          empty_returned_qty: Number(i.empty_returned_qty) || 0,
+          empty_unreturned_qty: Number(i.empty_unreturned_qty) || 0,
+          deposit_per_cylinder: Number(i.deposit_per_cylinder) || 0,
         })),
         extraction_info: selectedFile
           ? {
@@ -595,9 +734,61 @@ export const SupplierPurchases: React.FC = () => {
 
       setIsPurchaseModalOpen(false);
       await loadData();
-      showSuccess('Supplier gas purchase saved successfully!');
+      showSuccess('Supplier purchase, inventory, and deposit records saved!');
     } catch (err: any) {
       showError(err.message || 'Failed to save supplier purchase');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSettleDepositSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settlingDeposit || submitting) return;
+    setSubmitting(true);
+    try {
+      await recordSupplierEmptyReturn({
+        supplier_deposit_id: settlingDeposit.id,
+        return_qty: Number(settleReturnQty) || 0,
+        settlement_type: settleType,
+        settlement_amount: settleType === 'empty_returned_only' ? 0 : Number(settleAmount) || 0,
+        settlement_date: settleDate,
+        notes: settleNotes.trim() || undefined,
+      });
+      setSettlingDeposit(null);
+      await loadData();
+      showSuccess('Supplier empty return & deposit settlement recorded!');
+    } catch (err: any) {
+      showError(err.message || 'Failed to settle supplier deposit');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCreateStandaloneSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSupCompanyName.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      await createSupplierCompany({
+        company_name: newSupCompanyName.trim(),
+        contact_person: newSupContact.trim() || undefined,
+        phone: newSupPhone.trim() || undefined,
+        email: newSupEmail.trim() || undefined,
+        address: newSupAddress.trim() || undefined,
+        gstin: newSupGstin.trim() || undefined,
+      });
+      setIsAddSupplierModalOpen(false);
+      setNewSupCompanyName('');
+      setNewSupContact('');
+      setNewSupPhone('');
+      setNewSupEmail('');
+      setNewSupAddress('');
+      setNewSupGstin('');
+      await loadData();
+      showSuccess('Supplier added to directory!');
+    } catch (err: any) {
+      showError(err.message || 'Failed to add supplier');
     } finally {
       setSubmitting(false);
     }
@@ -672,7 +863,7 @@ export const SupplierPurchases: React.FC = () => {
             <span>Supplier Stock Purchases</span>
           </h1>
           <p className="text-sm font-medium text-[#525252] dark:text-[#A3A3A3] mt-0.5">
-            Manage company stock purchases (SUPERGAS), bill OCR extractions, manual intake & inventory inflows
+            Manage supplier stock purchases, empty cylinder returns, refundable deposits &amp; supplier settlements
           </p>
         </div>
 
@@ -754,17 +945,17 @@ export const SupplierPurchases: React.FC = () => {
         </div>
       </div>
 
-      {/* Summary KPI Cards (Tight Vertical Spacing, Title Case, 12px Subtitles) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+      {/* Summary KPI Cards (Confirmed purchases only, refundable deposits tracked separately) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-4 sm:p-5 rounded-2xl shadow-xs">
           <div className="flex items-center justify-between text-[#737373] mb-2">
-            <span className="text-xs font-bold text-[#525252] dark:text-[#A3A3A3]">Total Stock Purchases</span>
+            <span className="text-xs font-bold text-[#525252] dark:text-[#A3A3A3]">Confirmed Purchases</span>
             <div className="w-10 h-10 rounded-xl bg-[#FFF1F2] dark:bg-rose-950/40 text-[#E31B23] border border-[#FECDD3] dark:border-red-900/40 flex items-center justify-center">
               <ShoppingBag className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#171717] dark:text-white tracking-tight">₹{totalPurchasesMonth.toLocaleString('en-IN')}</p>
-          <span className="text-xs font-medium text-[#737373] dark:text-[#A3A3A3] mt-1 block">{purchases.length} supplier invoices recorded</span>
+          <p className="text-2xl font-black text-[#171717] dark:text-white tracking-tight">₹{totalPurchasesMonth.toLocaleString('en-IN')}</p>
+          <span className="text-xs font-medium text-[#737373] dark:text-[#A3A3A3] mt-1 block">{confirmedPurchases.length} active supplier invoices</span>
         </div>
 
         <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-4 sm:p-5 rounded-2xl shadow-xs">
@@ -774,8 +965,8 @@ export const SupplierPurchases: React.FC = () => {
               <CheckCircle2 className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#059669] dark:text-emerald-400 tracking-tight">₹{totalPaidMonth.toLocaleString('en-IN')}</p>
-          <span className="text-xs font-medium text-[#737373] dark:text-[#A3A3A3] mt-1 block">Paid against company invoices</span>
+          <p className="text-2xl font-black text-[#059669] dark:text-emerald-400 tracking-tight">₹{totalPaidMonth.toLocaleString('en-IN')}</p>
+          <span className="text-xs font-medium text-[#737373] dark:text-[#A3A3A3] mt-1 block">Paid against supplier invoices</span>
         </div>
 
         <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-4 sm:p-5 rounded-2xl shadow-xs">
@@ -785,10 +976,151 @@ export const SupplierPurchases: React.FC = () => {
               <AlertTriangle className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#D97706] dark:text-amber-400 tracking-tight">₹{totalOutstandingPayable.toLocaleString('en-IN')}</p>
-          <span className="text-xs font-medium text-[#737373] dark:text-[#A3A3A3] mt-1 block">Pending company invoice balance</span>
+          <p className="text-2xl font-black text-[#D97706] dark:text-amber-400 tracking-tight">₹{totalOutstandingPayable.toLocaleString('en-IN')}</p>
+          <span className="text-xs font-medium text-[#737373] dark:text-[#A3A3A3] mt-1 block">Pending supplier invoice balance</span>
+        </div>
+
+        <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-4 sm:p-5 rounded-2xl shadow-xs">
+          <div className="flex items-center justify-between text-[#737373] mb-2">
+            <span className="text-xs font-bold text-[#525252] dark:text-[#A3A3A3]">Refundable Deposits</span>
+            <div className="w-10 h-10 rounded-xl bg-[#EFF6FF] dark:bg-blue-950/40 text-[#2563EB] border border-blue-200/60 dark:border-blue-900/40 flex items-center justify-center">
+              <RefreshCw className="w-4 h-4" />
+            </div>
+          </div>
+          <p className="text-2xl font-black text-[#2563EB] dark:text-blue-400 tracking-tight">₹{totalOutstandingDeposits.toLocaleString('en-IN')}</p>
+          <span className="text-xs font-medium text-[#737373] dark:text-[#A3A3A3] mt-1 block">{totalPendingEmptyReturns} pending empty cylinder returns</span>
         </div>
       </div>
+
+      {/* Module Sub-Tabs: Invoices | Cylinder Deposits & Returns | Suppliers Directory */}
+      <div className="flex items-center gap-2 border-b border-[#E5E7EB] dark:border-[#2A2A2A] pb-2 overflow-x-auto scrollbar-none text-xs font-black">
+        {[
+          { id: 'invoices', label: `Purchase Invoices (${purchases.length})` },
+          { id: 'deposits', label: `Cylinder Deposits & Returns (${deposits.length})` },
+          { id: 'suppliers', label: `Suppliers Directory (${supplierCompanies.length})` },
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setActiveTab(t.id as any)}
+            className={`px-4 py-2 min-h-[40px] rounded-xl whitespace-nowrap transition-all cursor-pointer ${
+              activeTab === t.id
+                ? 'bg-[#E31B23] text-white shadow-xs'
+                : 'bg-white dark:bg-[#171717] text-[#525252] dark:text-[#D4D4D4] border border-[#E5E7EB] dark:border-[#2A2A2A] hover:border-[#E31B23]'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'deposits' ? (
+        <div className="space-y-4">
+          {depositsMigrationPending && (
+            <div className="p-4 bg-[#FFFBEB] dark:bg-amber-950/20 border border-amber-300 dark:border-amber-800/50 rounded-2xl text-xs font-bold text-[#92400E] dark:text-amber-300">
+              Supplier cylinder deposit settlement tables require applying V2 database migration <span className="font-mono">20261202000002_v2_inventory_supplier_expenses_and_finance.sql</span>.
+            </div>
+          )}
+          <div className="saas-card bg-white dark:bg-[#171717] rounded-2xl border border-[#E5E7EB] dark:border-[#2A2A2A] shadow-xs overflow-hidden">
+            {deposits.length === 0 ? (
+              <div className="p-10 text-center text-xs font-semibold text-[#737373]">
+                No pending supplier cylinder deposits or unreturned empty cylinder obligations recorded yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto w-full">
+                <table className="w-full min-w-[880px] text-left border-collapse text-xs font-semibold">
+                  <thead>
+                    <tr className="bg-[#FAFAFA] dark:bg-[#1F1F1F] border-b border-[#E5E7EB] dark:border-[#2A2A2A] font-bold text-[#525252] dark:text-[#A3A3A3]">
+                      <th className="py-3.5 px-4">Date</th>
+                      <th className="py-3.5 px-4">Supplier</th>
+                      <th className="py-3.5 px-4">Cylinder Type</th>
+                      <th className="py-3.5 px-3 text-right">Pending Returns</th>
+                      <th className="py-3.5 px-3 text-right">Deposit Paid</th>
+                      <th className="py-3.5 px-3 text-right">Refunded / Adj.</th>
+                      <th className="py-3.5 px-3 text-right">Outstanding Dep.</th>
+                      <th className="py-3.5 px-3">Status</th>
+                      <th className="py-3.5 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F1F1] dark:divide-[#262626]">
+                    {deposits.map((dep) => (
+                      <tr key={dep.id} className="hover:bg-[#FAFAFA] dark:hover:bg-[#1F1F1F]">
+                        <td className="py-3 px-4 font-mono">{dep.deposit_date}</td>
+                        <td className="py-3 px-4 font-black text-[#171717] dark:text-white">{dep.supplier_name}</td>
+                        <td className="py-3 px-4">{dep.cylinder_type?.name || '-'}</td>
+                        <td className="py-3 px-3 text-right font-mono font-black text-[#D97706]">
+                          {dep.pending_return_qty} / {dep.initial_unreturned_qty}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono">₹{Number(dep.deposit_paid).toLocaleString('en-IN')}</td>
+                        <td className="py-3 px-3 text-right font-mono text-[#16A34A]">
+                          ₹{(Number(dep.deposit_refunded) + Number(dep.deposit_adjusted)).toLocaleString('en-IN')}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-black text-[#2563EB]">
+                          ₹{Number(dep.outstanding_deposit).toLocaleString('en-IN')}
+                        </td>
+                        <td className="py-3 px-3">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-[#F1F5F9] dark:bg-[#262626]">
+                            {dep.status.replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {(dep.status === 'open' || dep.status === 'partially_settled') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSettlingDeposit(dep);
+                                setSettleReturnQty(Math.max(0, dep.pending_return_qty));
+                                setSettleAmount(Number(dep.outstanding_deposit) || 0);
+                                setSettleDate(getTodayKolkataDate());
+                                setSettleNotes('');
+                              }}
+                              className="px-3 py-1.5 bg-[#FFF1F2] text-[#E31B23] hover:bg-[#E31B23] hover:text-white rounded-lg border border-[#FECDD3] font-bold text-xs transition-all cursor-pointer"
+                            >
+                              Return / Settle
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : activeTab === 'suppliers' ? (
+        <div className="space-y-4">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setIsAddSupplierModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#E31B23] hover:bg-[#C9151C] text-white text-xs font-black rounded-xl shadow-xs cursor-pointer min-h-[44px]"
+            >
+              <Plus className="w-4 h-4" /> Add Supplier Manually
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {supplierCompanies.map((sc) => (
+              <div key={sc.id} className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-4 rounded-2xl space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-black text-sm text-[#171717] dark:text-white">{sc.company_name}</h3>
+                  {sc.supplier_code && (
+                    <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#262626]">
+                      {sc.supplier_code}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[#525252] dark:text-[#A3A3A3] font-semibold">
+                  Contact: {sc.contact_person || '—'} · Phone: {sc.phone || '—'}
+                </p>
+                {sc.gstin && <p className="font-mono text-[11px] text-[#737373]">GSTIN: {sc.gstin}</p>}
+                {sc.address && <p className="text-[11px] text-[#737373]">{sc.address}</p>}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <>
 
       {/* Filter & View Controls (Cohesive Grouped Row) */}
       <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-3.5 rounded-2xl shadow-xs">
@@ -924,6 +1256,8 @@ export const SupplierPurchases: React.FC = () => {
             </table>
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* Unified Supplier Purchase Modal: Upload Bill (OCR) & Manual Entry */}
@@ -1122,7 +1456,7 @@ export const SupplierPurchases: React.FC = () => {
                           required
                           value={supplierName}
                           onChange={(e) => setSupplierName(e.target.value)}
-                          placeholder="e.g. SUPERGAS Plant #2"
+                          placeholder="Enter supplier / distributor name"
                           className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg font-bold text-xs text-[#171717] dark:text-white focus:outline-none focus:border-[#E31B23]"
                         />
                       </div>
@@ -1233,89 +1567,156 @@ export const SupplierPurchases: React.FC = () => {
                     </button>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     {items.map((item, idx) => (
                       <div
                         key={idx}
-                        className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-2.5 bg-[#FAFAFA] dark:bg-[#1F1F1F] rounded-xl border border-[#E5E7EB] dark:border-[#2A2A2A]"
+                        className="p-3 bg-[#FAFAFA] dark:bg-[#1F1F1F] rounded-xl border border-[#E5E7EB] dark:border-[#2A2A2A] space-y-2.5"
                       >
-                        {/* Cylinder Type Select */}
-                        <div className="flex-1 min-w-[140px]">
-                          <label className="block text-xs font-bold text-[#737373] dark:text-[#A3A3A3] mb-0.5">Cylinder Type</label>
-                          <select
-                            value={item.cylinder_type_id || (cylinderTypes[0]?.id ?? '')}
-                            onChange={(e) => handleCylinderTypeSelect(idx, e.target.value)}
-                            className="w-full p-2 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
-                          >
-                            {cylinderTypes.map((ct) => (
-                              <option key={ct.id} value={ct.id}>
-                                {ct.name} (₹{getBuyingPriceForCylinder(ct)})
-                              </option>
-                            ))}
-                          </select>
+                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                          <div className="flex-1 min-w-[140px]">
+                            <label className="block text-[11px] font-bold text-[#737373] dark:text-[#A3A3A3] mb-0.5">Cylinder Type</label>
+                            <select
+                              value={item.cylinder_type_id || (cylinderTypes[0]?.id ?? '')}
+                              onChange={(e) => handleCylinderTypeSelect(idx, e.target.value)}
+                              className="w-full p-2 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
+                            >
+                              {cylinderTypes.map((ct) => (
+                                <option key={ct.id} value={ct.id}>
+                                  {ct.name} (₹{getBuyingPriceForCylinder(ct)})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="w-20">
+                            <label className="block text-[11px] font-bold text-[#737373] dark:text-[#A3A3A3] mb-0.5 text-center">Full Qty</label>
+                            <input
+                              type="number"
+                              min="1"
+                              value={item.quantity}
+                              onChange={(e) => handleUpdateItem(idx, 'quantity', parseInt(e.target.value, 10) || 1)}
+                              className="w-full p-2 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg text-center font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="w-28">
+                            <label className="block text-[11px] font-bold text-[#737373] dark:text-[#A3A3A3] mb-0.5">Rate (₹)</label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={item.unit_price}
+                              onChange={(e) => handleUpdateItem(idx, 'unit_price', parseFloat(e.target.value) || 0)}
+                              className="w-full p-2 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg text-center font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="w-24 text-right pr-1">
+                            <label className="block text-[11px] font-bold text-[#737373] dark:text-[#A3A3A3] mb-0.5">Gas Total</label>
+                            <span className="font-black text-xs text-[#171717] dark:text-white block py-2">
+                              ₹{(item.quantity * item.unit_price).toLocaleString('en-IN')}
+                            </span>
+                          </div>
+
+                          {items.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveLineItem(idx)}
+                              className="p-2 text-[#9CA3AF] hover:text-[#DC2626] rounded-lg mt-4"
+                              title="Remove line"
+                              aria-label="Remove cylinder line"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
 
-                        {/* Quantity */}
-                        <div className="w-20">
-                          <label className="block text-xs font-bold text-[#737373] dark:text-[#A3A3A3] mb-0.5 text-center">Qty</label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={item.quantity}
-                            onChange={(e) => handleUpdateItem(idx, 'quantity', parseInt(e.target.value, 10) || 0)}
-                            className="w-full p-2 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg text-center font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
-                          />
+                        {/* Empty Cylinders & Deposit Tracking per Line Item */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#E5E7EB]/70 dark:border-[#2E2E2E]">
+                          <div>
+                            <label className="block text-[10px] font-bold text-[#737373] mb-0.5">Empty Returned</label>
+                            <input
+                              type="number"
+                              min="0"
+                              max={item.quantity}
+                              value={item.empty_returned_qty}
+                              onChange={(e) => handleUpdateItem(idx, 'empty_returned_qty', parseInt(e.target.value, 10) || 0)}
+                              className="w-full p-1.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg text-center font-bold text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-[#737373] mb-0.5">Unreturned (Pending)</label>
+                            <input
+                              type="number"
+                              min="0"
+                              max={Math.max(0, item.quantity - item.empty_returned_qty)}
+                              value={item.empty_unreturned_qty}
+                              onChange={(e) => handleUpdateItem(idx, 'empty_unreturned_qty', parseInt(e.target.value, 10) || 0)}
+                              className="w-full p-1.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg text-center font-bold text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-[#737373] mb-0.5">Deposit / Cyl (₹)</label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={item.deposit_per_cylinder}
+                              onChange={(e) => handleUpdateItem(idx, 'deposit_per_cylinder', parseFloat(e.target.value) || 0)}
+                              className="w-full p-1.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg text-center font-bold text-xs"
+                            />
+                          </div>
+                          <div className="text-right pr-1">
+                            <label className="block text-[10px] font-bold text-[#2563EB] mb-0.5">Line Deposit</label>
+                            <span className="font-black text-xs text-[#2563EB] block py-1.5">
+                              ₹{(item.empty_unreturned_qty * item.deposit_per_cylinder).toLocaleString('en-IN')}
+                            </span>
+                          </div>
                         </div>
-
-                        {/* Buying Price / Unit */}
-                        <div className="w-28">
-                          <label className="block text-xs font-bold text-[#737373] dark:text-[#A3A3A3] mb-0.5">Buying Price (₹)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={item.unit_price}
-                            onChange={(e) => handleUpdateItem(idx, 'unit_price', parseFloat(e.target.value) || 0)}
-                            className="w-full p-2 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-lg text-center font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
-                          />
-                        </div>
-
-                        {/* Line Total */}
-                        <div className="w-28 text-right pr-2">
-                          <label className="block text-xs font-bold text-[#737373] dark:text-[#A3A3A3] mb-0.5">Line Total</label>
-                          <span className="font-bold text-xs text-[#171717] dark:text-white block py-2">
-                            ₹{(item.quantity * item.unit_price).toLocaleString('en-IN')}
-                          </span>
-                        </div>
-
-                        {/* Delete Button */}
-                        {items.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveLineItem(idx)}
-                            className="p-2 text-[#9CA3AF] hover:text-[#DC2626] rounded-lg mt-3"
-                            title="Remove line"
-                            aria-label="Remove cylinder line"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
                       </div>
                     ))}
                   </div>
                 </div>
 
-                {/* Section 4: Financial Adjustments & Notes */}
+                {/* Section 4: Taxes, Additional Charges, Discount, Payment & Attachment */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
                   <div>
                     <label className="block text-xs font-bold text-[#171717] dark:text-[#D4D4D4] mb-1">
-                      GST Tax Amount (₹)
+                      GST / Taxes (₹)
                     </label>
                     <input
                       type="number"
                       min="0"
+                      step="any"
                       value={taxAmount}
                       onChange={(e) => setTaxAmount(parseFloat(e.target.value) || 0)}
-                      placeholder="0"
+                      className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#171717] dark:text-[#D4D4D4] mb-1">
+                      Additional Charges (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={additionalCharges}
+                      onChange={(e) => setAdditionalCharges(parseFloat(e.target.value) || 0)}
+                      className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#171717] dark:text-[#D4D4D4] mb-1">
+                      Discount (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={discountAmount}
+                      onChange={(e) => setDiscountAmount(parseFloat(e.target.value) || 0)}
                       className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
                     />
                   </div>
@@ -1326,13 +1727,42 @@ export const SupplierPurchases: React.FC = () => {
                     <input
                       type="number"
                       min="0"
+                      max={totalAmount}
+                      step="any"
                       value={amountPaid}
                       onChange={(e) => setAmountPaid(parseFloat(e.target.value) || 0)}
-                      placeholder="0"
                       className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
                     />
                   </div>
                   <div>
+                    <label className="block text-xs font-bold text-[#171717] dark:text-[#D4D4D4] mb-1">
+                      Payment Method
+                    </label>
+                    <select
+                      value={initialPaymentMethod}
+                      onChange={(e) => setInitialPaymentMethod(e.target.value as any)}
+                      className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
+                    >
+                      <option value="bank_transfer">Bank Transfer</option>
+                      <option value="upi">UPI</option>
+                      <option value="cash">Cash</option>
+                      <option value="other">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#171717] dark:text-[#D4D4D4] mb-1">
+                      Invoice Attachment (Optional)
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,application/pdf"
+                      onChange={(e) => {
+                        if (e.target.files?.[0]) setSelectedFile(e.target.files[0]);
+                      }}
+                      className="w-full p-2 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl text-[11px]"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
                     <label className="block text-xs font-bold text-[#171717] dark:text-[#D4D4D4] mb-1">
                       Notes / Remarks (Optional)
                     </label>
@@ -1340,7 +1770,7 @@ export const SupplierPurchases: React.FC = () => {
                       type="text"
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
-                      placeholder="e.g. Delivery truck #TN38-1234"
+                      placeholder="e.g. Delivery vehicle, cylinder batch reference..."
                       className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold text-xs text-[#171717] dark:text-white focus:outline-none"
                     />
                   </div>
@@ -1349,18 +1779,49 @@ export const SupplierPurchases: React.FC = () => {
                 {/* Section 5: Financial Summary */}
                 <div className="p-3.5 bg-[#FAFAFA] dark:bg-[#1F1F1F] rounded-xl border border-[#E5E7EB] dark:border-[#2A2A2A] space-y-1.5 text-xs font-bold">
                   <div className="flex justify-between text-[#737373] dark:text-[#A3A3A3]">
-                    <span>Subtotal:</span>
+                    <span>Gas Subtotal:</span>
                     <span className="font-bold text-[#171717] dark:text-white">₹{subtotal.toLocaleString('en-IN')}</span>
                   </div>
                   {Number(taxAmount) > 0 && (
                     <div className="flex justify-between text-[#737373] dark:text-[#A3A3A3]">
-                      <span>GST Tax:</span>
+                      <span>GST / Taxes:</span>
                       <span className="font-bold text-[#171717] dark:text-white">+₹{Number(taxAmount).toLocaleString('en-IN')}</span>
+                    </div>
+                  )}
+                  {Number(additionalCharges) > 0 && (
+                    <div className="flex justify-between text-[#737373] dark:text-[#A3A3A3]">
+                      <span>Additional Charges:</span>
+                      <span className="font-bold text-[#171717] dark:text-white">+₹{Number(additionalCharges).toLocaleString('en-IN')}</span>
+                    </div>
+                  )}
+                  {Number(discountAmount) > 0 && (
+                    <div className="flex justify-between text-[#16A34A]">
+                      <span>Discount:</span>
+                      <span className="font-bold">-₹{Number(discountAmount).toLocaleString('en-IN')}</span>
+                    </div>
+                  )}
+                  {depositTotal > 0 && (
+                    <div className="flex justify-between text-[#2563EB]">
+                      <span>Refundable Cylinder Deposit (Asset, not Expense):</span>
+                      <span className="font-bold">+₹{depositTotal.toLocaleString('en-IN')}</span>
                     </div>
                   )}
                   <div className="flex justify-between text-[#171717] dark:text-white text-sm pt-1 border-t border-[#E5E7EB] dark:border-[#2A2A2A]">
                     <span>Total Purchase Payable:</span>
                     <span className="text-[#E31B23] font-black">₹{totalAmount.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="flex justify-between text-[11px] text-[#737373]">
+                    <span>
+                      Status:{' '}
+                      {Math.max(0, totalAmount - Number(amountPaid || 0)) === 0
+                        ? 'PAID'
+                        : Number(amountPaid || 0) > 0
+                        ? 'PARTIAL'
+                        : 'PENDING'}
+                    </span>
+                    <span>
+                      Outstanding Balance: ₹{Math.max(0, totalAmount - Number(amountPaid || 0)).toLocaleString('en-IN')}
+                    </span>
                   </div>
                 </div>
 
@@ -1880,6 +2341,111 @@ export const SupplierPurchases: React.FC = () => {
           </div>
         </div>
       </ModalPortal>
+      )}
+
+      {/* Supplier Empty Cylinder Return & Deposit Settlement Modal */}
+      {settlingDeposit && (
+        <ModalPortal>
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto backdrop-enter">
+            <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl modal-enter my-auto">
+              <div className="flex items-center justify-between border-b border-[#F1F1F1] dark:border-[#262626] pb-3">
+                <h2 className="text-base font-black text-[#171717] dark:text-white">Record Empty Return &amp; Deposit Settlement</h2>
+                <button onClick={() => setSettlingDeposit(null)} className="p-1.5 text-[#737373]"><X className="w-5 h-5" /></button>
+              </div>
+              <form onSubmit={handleSettleDepositSubmit} className="space-y-3 text-xs font-semibold">
+                <div className="p-3 bg-[#FAFAFA] dark:bg-[#1F1F1F] rounded-xl border border-[#E5E7EB] dark:border-[#2A2A2A] space-y-1">
+                  <p className="font-black text-[#171717] dark:text-white">{settlingDeposit.supplier_name} · {settlingDeposit.cylinder_type?.name}</p>
+                  <p className="text-[#737373]">Pending Empty Returns: {settlingDeposit.pending_return_qty} · Outstanding Deposit: ₹{Number(settlingDeposit.outstanding_deposit).toLocaleString('en-IN')}</p>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold mb-1">Empty Cylinders Returned</label>
+                    <input type="number" min="0" max={settlingDeposit.pending_return_qty} required value={settleReturnQty} onChange={(e) => setSettleReturnQty(parseInt(e.target.value, 10) || 0)} className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold" />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Settlement Date</label>
+                    <input type="date" required value={settleDate} onChange={(e) => setSettleDate(e.target.value)} className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold mb-1">Settlement Type</label>
+                    <select value={settleType} onChange={(e) => setSettleType(e.target.value as any)} className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold">
+                      <option value="bank_refund">Bank Refund</option>
+                      <option value="cash_refund">Cash Refund</option>
+                      <option value="adjusted_against_purchase">Adjusted in Purchase</option>
+                      <option value="empty_returned_only">Empty Returned Only</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Refund / Adj. Amount (₹)</label>
+                    <input type="number" min="0" max={settlingDeposit.outstanding_deposit} step="any" disabled={settleType === 'empty_returned_only'} value={settleType === 'empty_returned_only' ? 0 : settleAmount} onChange={(e) => setSettleAmount(parseFloat(e.target.value) || 0)} className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold disabled:opacity-50" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Notes</label>
+                  <input type="text" value={settleNotes} onChange={(e) => setSettleNotes(e.target.value)} placeholder="Settlement reference / credit note..." className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl" />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setSettlingDeposit(null)} className="px-4 py-2.5 border border-[#E5E7EB] rounded-xl font-bold">Cancel</button>
+                  <button type="submit" disabled={submitting} className="px-5 py-2.5 bg-[#E31B23] text-white rounded-xl font-black disabled:opacity-50">
+                    {submitting ? 'Saving...' : 'Confirm Settlement'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+
+      {/* Add Standalone Supplier Modal */}
+      {isAddSupplierModalOpen && (
+        <ModalPortal>
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto backdrop-enter">
+            <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl modal-enter my-auto">
+              <div className="flex items-center justify-between border-b border-[#F1F1F1] dark:border-[#262626] pb-3">
+                <h2 className="text-base font-black text-[#171717] dark:text-white">Add Supplier Manually</h2>
+                <button onClick={() => setIsAddSupplierModalOpen(false)} className="p-1.5 text-[#737373]"><X className="w-5 h-5" /></button>
+              </div>
+              <form onSubmit={handleCreateStandaloneSupplier} className="space-y-3 text-xs font-semibold">
+                <div>
+                  <label className="block font-bold mb-1">Supplier / Distributor Name *</label>
+                  <input type="text" required value={newSupCompanyName} onChange={(e) => setNewSupCompanyName(e.target.value)} placeholder="Enter supplier company name" className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl font-bold" />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold mb-1">Contact Person</label>
+                    <input type="text" value={newSupContact} onChange={(e) => setNewSupContact(e.target.value)} className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl" />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Phone</label>
+                    <input type="text" value={newSupPhone} onChange={(e) => setNewSupPhone(e.target.value)} className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold mb-1">Email</label>
+                    <input type="email" value={newSupEmail} onChange={(e) => setNewSupEmail(e.target.value)} className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl" />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">GSTIN</label>
+                    <input type="text" value={newSupGstin} onChange={(e) => setNewSupGstin(e.target.value)} className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Address</label>
+                  <input type="text" value={newSupAddress} onChange={(e) => setNewSupAddress(e.target.value)} className="w-full p-2.5 bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl" />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setIsAddSupplierModalOpen(false)} className="px-4 py-2.5 border border-[#E5E7EB] rounded-xl font-bold">Cancel</button>
+                  <button type="submit" disabled={submitting} className="px-5 py-2.5 bg-[#E31B23] text-white rounded-xl font-black disabled:opacity-50">
+                    {submitting ? 'Adding...' : 'Save Supplier'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </ModalPortal>
       )}
     </div>
   );

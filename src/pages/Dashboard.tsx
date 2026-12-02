@@ -23,6 +23,7 @@ import { AddPaymentModal } from '../components/payments/AddPaymentModal';
 import { getDashboardStats, getPurchases, getCylinderStockSummary } from '../lib/db';
 import { getCustomerReminderCycles } from '../lib/messaging';
 import { getTimeBasedGreeting } from '../lib/greeting';
+import { useDataSync } from '../hooks/useDataSync';
 import type { DashboardStats, CustomerReminderCycle, Purchase, CylinderStockSummary } from '../types/database.types';
 
 interface DashboardProps {
@@ -98,6 +99,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onOpenQuickAction }) => {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useDataSync(loadData);
 
   const handleOpenAction = (type: 'customer' | 'purchase' | 'delivery' | 'payment') => {
     if (onOpenQuickAction) {

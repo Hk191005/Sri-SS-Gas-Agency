@@ -18,6 +18,8 @@ import type {
   DashboardStats,
   CylinderStockSummary,
   InventoryOpeningBalance,
+  MonthlyInventoryItem,
+  InventoryLedgerEntry,
   CustomerNote,
   ActivityTimelineItem,
   CylinderFinancialDefaults,
@@ -737,6 +739,105 @@ export async function getCustomerById(id: string): Promise<Customer | null> {
   return null;
 }
 
+export interface SearchCustomersForSaleResult {
+  customers: Customer[];
+  totalCount: number;
+  hasMore: boolean;
+}
+
+/**
+ * Server-side paginated customer search for Sales & Billing.
+ * Prevents downloading the entire customer database into the browser.
+ */
+export async function searchCustomersForSale(params: {
+  query?: string;
+  includeInactive?: boolean;
+  limit?: number;
+  offset?: number;
+}): Promise<SearchCustomersForSaleResult> {
+  assertBackendAccess();
+  const cleanQuery = (params.query || '').trim();
+  const includeInactive = Boolean(params.includeInactive);
+  const limit = Math.min(50, Math.max(1, params.limit ?? 20));
+  const offset = Math.max(0, params.offset ?? 0);
+
+  try {
+    const { data: rpcData, error: rpcError } = await supabase.rpc('search_customers_for_sale', {
+      p_query: cleanQuery,
+      p_include_inactive: includeInactive,
+      p_limit: limit,
+      p_offset: offset,
+    });
+    if (!rpcError && rpcData) {
+      const list = ((rpcData.customers || []) as Customer[]).filter((c) => includeInactive || isCustomerActive(c));
+      return {
+        customers: list,
+        totalCount: Number(rpcData.total_count ?? list.length),
+        hasMore: Boolean(rpcData.has_more),
+      };
+    }
+    if (rpcError && !rpcError.message?.includes('Could not find the function') && rpcError.code !== 'PGRST202' && rpcError.code !== '42883') {
+      throw new Error(rpcError.message);
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('Access denied') || err?.message?.includes('Authentication required')) {
+      throw err;
+    }
+  }
+
+  // Fallback: server-side paginated PostgREST query
+  let q = supabase
+    .from('customers')
+    .select(
+      'id, customer_code, customer_type, name, company_name, contact_person_name, phone, alternate_phone, street, area1, area2, city, district, pincode, is_active, deleted_at, created_at, updated_at',
+      { count: 'exact' }
+    )
+    .is('deleted_at', null);
+
+  if (!includeInactive) {
+    q = q.eq('is_active', true);
+  }
+
+  if (cleanQuery) {
+    // Strip PostgREST filter syntax delimiters safely
+    const safe = cleanQuery.replace(/[,()*%\\]/g, ' ').trim();
+    if (safe) {
+      const pattern = `%${safe}%`;
+      q = q.or(
+        [
+          `name.ilike.${pattern}`,
+          `customer_code.ilike.${pattern}`,
+          `phone.ilike.${pattern}`,
+          `alternate_phone.ilike.${pattern}`,
+          `company_name.ilike.${pattern}`,
+          `contact_person_name.ilike.${pattern}`,
+          `street.ilike.${pattern}`,
+          `area1.ilike.${pattern}`,
+          `area2.ilike.${pattern}`,
+          `city.ilike.${pattern}`,
+          `pincode.ilike.${pattern}`,
+        ].join(',')
+      );
+    }
+  }
+
+  const { data, error, count } = await q
+    .order('name', { ascending: true })
+    .range(offset, offset + limit - 1);
+
+  if (error) {
+    throw new Error('Customer search failed: ' + error.message);
+  }
+
+  const rows = ((data || []) as Customer[]).filter((c) => includeInactive || isCustomerActive(c));
+  const totalCount = count ?? rows.length;
+  return {
+    customers: rows,
+    totalCount,
+    hasMore: offset + rows.length < totalCount,
+  };
+}
+
 function sanitizeCustomerDbPayload(payload: Partial<Customer>): Record<string, any> {
   const allowedKeys = [
     'customer_type',
@@ -898,10 +999,10 @@ export async function getCustomerDocuments(customerId: string): Promise<Customer
 
   const { data, error } = await supabase.from('customer_documents').select('*').eq('customer_id', customerId).order('uploaded_at', { ascending: false });
   if (!error && data) {
-    // Create authenticated signed URLs for private files
+    // Create short-lived authenticated signed URLs (120s) for private files
     const docsWithUrls = await Promise.all(
       data.map(async (doc: CustomerDocument) => {
-        const { data: signedData } = await supabase.storage.from('customer-documents').createSignedUrl(doc.storage_path, 3600);
+        const { data: signedData } = await supabase.storage.from('customer-documents').createSignedUrl(doc.storage_path, 120);
         return { ...doc, signed_url: signedData?.signedUrl || null };
       })
     );
@@ -914,8 +1015,33 @@ export async function getCustomerDocuments(customerId: string): Promise<Customer
 
 export async function getDocumentSignedUrl(storagePath: string): Promise<string | null> {
   assertBackendAccess();
-  const { data } = await supabase.storage.from('customer-documents').createSignedUrl(storagePath, 3600);
+  const { data } = await supabase.storage.from('customer-documents').createSignedUrl(storagePath, 120);
   return data?.signedUrl || null;
+}
+
+async function validateFileMagicBytes(file: File): Promise<boolean> {
+  try {
+    const slice = file.slice(0, 12);
+    const buf = new Uint8Array(await slice.arrayBuffer());
+    if (buf.length < 4) return false;
+    // JPEG: FF D8 FF
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+    // PNG: 89 50 4E 47
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+    // PDF: %PDF-
+    if (buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46) return true;
+    // WEBP: RIFF....WEBP
+    if (
+      buf.length >= 12 &&
+      buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+      buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export async function uploadCustomerDocument(customerId: string, file: File, docType: DocumentType): Promise<CustomerDocument> {
@@ -929,7 +1055,8 @@ export async function uploadCustomerDocument(customerId: string, file: File, doc
 
   // Validate allowed file formats & extensions (PDF, JPG, JPEG, PNG, WEBP)
   const allowedExts = ['jpg', 'jpeg', 'png', 'webp', 'pdf'];
-  const fileExt = file.name.split('.').pop()?.toLowerCase() || '';
+  const sanitizedOriginalName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140) || 'document';
+  const fileExt = sanitizedOriginalName.split('.').pop()?.toLowerCase() || '';
 
   const allowedMimes = [
     'image/jpeg',
@@ -939,20 +1066,26 @@ export async function uploadCustomerDocument(customerId: string, file: File, doc
     'application/pdf',
   ];
 
-  if (!allowedExts.includes(fileExt) && !allowedMimes.includes(file.type)) {
+  if (!allowedExts.includes(fileExt) || (file.type && !allowedMimes.includes(file.type.toLowerCase()))) {
     throw new Error(`Unsupported file type (.${fileExt}). Please upload a valid document or image (PDF, JPG, PNG, WEBP).`);
   }
 
-  // Max 25 MB limit
-  if (file.size > 25 * 1024 * 1024) {
-    throw new Error('File size exceeds the 25MB limit.');
+  // Max 10 MB limit matching private bucket policy
+  if (file.size <= 0 || file.size > 10 * 1024 * 1024) {
+    throw new Error('File size must be between 1 byte and 10MB.');
   }
 
-  const filePath = `${customerId}/${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${fileExt || 'bin'}`;
+  const validMagic = await validateFileMagicBytes(file);
+  if (!validMagic) {
+    throw new Error('File content does not match an allowed image (JPEG/PNG/WEBP) or PDF format.');
+  }
+
+  const safeExt = allowedExts.includes(fileExt) ? fileExt : 'bin';
+  const filePath = `${customerId}/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${safeExt}`;
   const now = new Date().toISOString();
 
   const { error: uploadErr } = await supabase.storage.from('customer-documents').upload(filePath, file, {
-    upsert: true,
+    upsert: false,
     contentType: file.type || undefined,
   });
   if (uploadErr) throw new Error('Supabase Storage upload failed: ' + uploadErr.message);
@@ -963,7 +1096,7 @@ export async function uploadCustomerDocument(customerId: string, file: File, doc
       customer_id: customerId,
       document_type: docType,
       storage_path: filePath,
-      original_filename: file.name,
+      original_filename: sanitizedOriginalName,
       mime_type: file.type || 'application/octet-stream',
       file_size: file.size,
       uploaded_at: now,
@@ -973,14 +1106,17 @@ export async function uploadCustomerDocument(customerId: string, file: File, doc
 
   if (!error && data) {
     await logAudit('Document Uploaded', 'customer_documents', data.id, {
-      filename: file.name,
       docType,
       fileSize: file.size,
       customerId,
     });
     return data as CustomerDocument;
   }
-  if (error) throw new Error('Supabase customer_documents insert failed: ' + error.message);
+  if (error) {
+    // Clean up orphaned storage file if DB insert failed
+    await supabase.storage.from('customer-documents').remove([filePath]).catch(() => {});
+    throw new Error('Supabase customer_documents insert failed: ' + error.message);
+  }
 
   throw new Error('Document upload failed.');
 }
@@ -991,7 +1127,7 @@ export async function deleteCustomerDocument(docId: string, storagePath: string)
 
   // Verify document existence before removal
   const { data: doc } = await supabase.from('customer_documents').select('*').eq('id', docId).single();
-  const actualPath = storagePath || doc?.file_path;
+  const actualPath = storagePath || doc?.storage_path;
 
   // Safe recoverable order: Delete database record first so that failure preserves the Storage file
   const { error: deleteTableErr } = await supabase.from('customer_documents').delete().eq('id', docId);
@@ -1007,8 +1143,6 @@ export async function deleteCustomerDocument(docId: string, storagePath: string)
   }
 
   await logAudit('Document Deleted', 'customer_documents', docId, {
-    storagePath: actualPath,
-    filename: doc?.original_filename,
     docType: doc?.document_type,
     customerId: doc?.customer_id,
     storageWarning: storageError || undefined,
@@ -1062,6 +1196,8 @@ export async function createPurchase(payload: {
   customer_id: string;
   purchase_date: string;
   items: { cylinder_type_id: string; quantity: number; unit_price: number }[];
+  discount_amount?: number;
+  tax_amount?: number;
   deposit_amount?: number;
   deposit_payment_method?: 'cash' | 'upi' | 'bank_transfer' | 'other';
   payment_amount?: number;
@@ -1071,6 +1207,8 @@ export async function createPurchase(payload: {
   empty_return_quantity?: number;
   empty_return_type_id?: string;
   empty_return_type_name?: string;
+  allow_negative_stock?: boolean;
+  idempotency_key?: string;
 }): Promise<Purchase> {
   assertBackendAccess();
 
@@ -1083,7 +1221,60 @@ export async function createPurchase(payload: {
     throw new Error('Customer is inactive or archived. Cannot create new sales for inactive customers.');
   }
 
-  // 2. Attempt atomic PostgreSQL RPC execution
+  const idempotencyKey =
+    payload.idempotency_key ||
+    (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `SALE-${crypto.randomUUID()}`
+      : `SALE-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+  // 2a. Attempt V2 Atomic Sale + Inventory Ledger RPC execution
+  try {
+    const { data: v2Res, error: v2Err } = await supabase.rpc('create_sale_transaction_v2', {
+      p_customer_id: payload.customer_id,
+      p_purchase_date: payload.purchase_date,
+      p_items: payload.items,
+      p_discount_amount: Number(payload.discount_amount) || 0,
+      p_tax_amount: Number(payload.tax_amount) || 0,
+      p_deposit_amount: Number(payload.deposit_amount) || 0,
+      p_deposit_payment_method: payload.deposit_payment_method || 'cash',
+      p_payment_amount: Number(payload.payment_amount) || 0,
+      p_payment_method: payload.payment_method || 'cash',
+      p_delivery_status: payload.delivery_status || 'pending',
+      p_notes: payload.notes || null,
+      p_empty_return_quantity: Number(payload.empty_return_quantity) || 0,
+      p_empty_return_type_id: isValidUUID(payload.empty_return_type_id) ? payload.empty_return_type_id : null,
+      p_allow_negative_stock: Boolean(payload.allow_negative_stock),
+      p_idempotency_key: idempotencyKey,
+    });
+
+    if (v2Err) {
+      if (
+        v2Err.message &&
+        (v2Err.message.toLowerCase().includes('inactive') ||
+          v2Err.message.toLowerCase().includes('insufficient') ||
+          v2Err.message.toLowerCase().includes('access denied'))
+      ) {
+        throw new Error(v2Err.message);
+      }
+      if (v2Err.code !== '42883' && v2Err.code !== 'PGRST202') {
+        console.warn('RPC create_sale_transaction_v2 notice:', v2Err.message);
+      }
+    } else if (v2Res && (v2Res as any).purchase_id) {
+      const createdPurchase = await getPurchaseById((v2Res as any).purchase_id);
+      if (createdPurchase) return createdPurchase;
+    }
+  } catch (v2Ex: any) {
+    if (
+      v2Ex?.message &&
+      (v2Ex.message.toLowerCase().includes('inactive') ||
+        v2Ex.message.toLowerCase().includes('insufficient') ||
+        v2Ex.message.toLowerCase().includes('access denied'))
+    ) {
+      throw v2Ex;
+    }
+  }
+
+  // 2b. Attempt V1 atomic PostgreSQL RPC execution if V2 not yet deployed
   try {
     const { data: rpcRes, error: rpcErr } = await supabase.rpc('create_sale_transaction', {
       p_customer_id: payload.customer_id,
@@ -1120,7 +1311,7 @@ export async function createPurchase(payload: {
   // 3. Fallback client-orchestrated execution with enforced active-customer checks
   let totalGas = 0;
   const itemsPrepared = payload.items.map((i) => {
-    const total = i.quantity * i.unit_price;
+    const total = Math.round(i.quantity * i.unit_price * 100) / 100;
     totalGas += total;
     return {
       cylinder_type_id: i.cylinder_type_id,
@@ -1129,6 +1320,7 @@ export async function createPurchase(payload: {
       total_price: total,
     };
   });
+  totalGas = Math.max(0, totalGas + (Number(payload.tax_amount) || 0) - (Number(payload.discount_amount) || 0));
 
   // Combine notes with empty return info if provided
   let combinedNotes = (payload.notes || '').trim();
@@ -1334,6 +1526,58 @@ export async function deletePurchase(purchaseId: string): Promise<{ success: boo
   };
 }
 
+/**
+ * Cancels / reverses a customer sale and automatically reverses its inventory ledger movements.
+ */
+export async function cancelCustomerSale(purchaseId: string, reason?: string): Promise<{ success: boolean }> {
+  assertBackendAccess();
+  if (!purchaseId || !isValidUUID(purchaseId)) {
+    throw new Error('Valid Purchase ID is required.');
+  }
+
+  const { data, error } = await supabase.rpc('cancel_sale_transaction_v2', {
+    p_purchase_id: purchaseId,
+    p_reason: reason?.trim() || null,
+  });
+
+  if (!error && data) {
+    return { success: true };
+  }
+
+  if (error && error.code !== '42883' && error.code !== 'PGRST202') {
+    throw new Error(error.message);
+  }
+
+  // Fallback when V2 RPC is not yet deployed: update status + delivery cancellation
+  const { data: existing } = await supabase
+    .from('purchases')
+    .select('purchase_code, total_gas_amount, notes')
+    .eq('id', purchaseId)
+    .single();
+
+  if (!existing) throw new Error('Sale record not found.');
+
+  await supabase
+    .from('purchases')
+    .update({
+      notes: [existing.notes, `CANCELLED: ${reason?.trim() || 'User cancelled'}`].filter(Boolean).join(' | '),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', purchaseId);
+
+  await supabase
+    .from('deliveries')
+    .update({ status: 'cancelled', updated_at: new Date().toISOString() })
+    .eq('purchase_id', purchaseId);
+
+  await logAudit('SALE_CANCELLED_FALLBACK', 'purchases', purchaseId, {
+    purchase_code: existing.purchase_code,
+    reason: reason || 'Cancelled',
+  });
+
+  return { success: true };
+}
+
 // -------------------------------------------------------------
 // DEPOSITS (TRACKED SEPARATELY FROM GAS REVENUE)
 // -------------------------------------------------------------
@@ -1455,13 +1699,39 @@ export async function recordCylinderReturn(payload: {
   cylinder_type_id: string;
   quantity: number;
   condition: 'good' | 'damaged' | 'needs_inspection';
+  return_date?: string;
   notes?: string;
+  idempotency_key?: string;
 }): Promise<void> {
   assertBackendAccess();
-  const now = new Date().toISOString();
-  const qtyToReturn = Math.max(1, Number(payload.quantity));
+  const qtyToReturn = Math.max(1, Math.floor(Number(payload.quantity)));
+  const returnDate = payload.return_date || new Date().toISOString().split('T')[0];
 
-  // 1. Validate customer active holdings
+  // Try atomic V2 RPC first (writes cylinder_movements + inventory_ledger + audit_logs)
+  const { error: rpcErr } = await supabase.rpc('record_cylinder_return_v2', {
+    p_customer_id: payload.customer_id,
+    p_cylinder_type_id: payload.cylinder_type_id,
+    p_quantity: qtyToReturn,
+    p_condition: payload.condition === 'damaged' ? 'damaged' : 'empty',
+    p_return_date: returnDate,
+    p_notes: payload.notes?.trim() || null,
+    p_idempotency_key: payload.idempotency_key || null,
+  });
+
+  if (!rpcErr) return;
+
+  if (rpcErr.code !== '42883' && rpcErr.code !== 'PGRST202') {
+    throw new Error(rpcErr.message);
+  }
+
+  // Fallback for pre-V2 DB: check holding per cylinder_type_id and include type name in notes
+  const { data: cylType } = await supabase
+    .from('cylinder_types')
+    .select('name')
+    .eq('id', payload.cylinder_type_id)
+    .single();
+  const typeLabel = cylType?.name || 'Cylinder';
+
   const { data: purchases } = await supabase
     .from('purchases')
     .select('id, items:purchase_items(*)')
@@ -1484,24 +1754,56 @@ export async function recordCylinderReturn(payload: {
 
   let totalReturned = 0;
   (priorMovements || []).forEach((m: any) => {
-    const qtyMatch = m.notes?.match(/Returned\s+(\d+)\s+cylinders/i);
-    totalReturned += qtyMatch ? parseInt(qtyMatch[1], 10) : 1;
+    const matchesType =
+      m.cylinder_type_id === payload.cylinder_type_id ||
+      m.notes?.toLowerCase().includes(typeLabel.toLowerCase());
+    if (matchesType) {
+      const qtyMatch = m.notes?.match(/Returned\s+(\d+)\s+cylinders/i);
+      totalReturned += qtyMatch ? parseInt(qtyMatch[1], 10) : (m.quantity || 1);
+    }
   });
 
   const activeHolding = Math.max(0, totalPurchased - totalReturned);
   if (qtyToReturn > activeHolding) {
-    throw new Error(`Cannot return ${qtyToReturn} cylinders. Customer only holds ${activeHolding} active cylinders on record.`);
+    throw new Error(`Cannot return ${qtyToReturn} ${typeLabel} cylinders. Customer only holds ${activeHolding} on record.`);
   }
 
   const { error } = await supabase.from('cylinder_movements').insert({
     customer_id: payload.customer_id,
     movement_type: 'returned',
-    movement_date: now,
-    notes: `Returned ${qtyToReturn} cylinders (${payload.condition}): ${payload.notes || ''}`,
+    movement_date: `${returnDate}T12:00:00Z`,
+    notes: `Returned ${qtyToReturn} cylinders (${typeLabel}, ${payload.condition}): ${payload.notes || ''}`,
   });
   if (error) throw new Error('Supabase cylinder_movements insert failed: ' + error.message);
 
-  await logAudit('Cylinder Returned', 'cylinders', payload.customer_id, payload);
+  await logAudit('Cylinder Returned', 'cylinders', payload.customer_id, { ...payload, typeLabel });
+}
+
+export async function recordInventoryAdjustment(payload: {
+  cylinder_type_id: string;
+  stock_bucket: 'full' | 'empty' | 'damaged';
+  quantity_delta: number;
+  adjustment_date: string;
+  reason: string;
+  allow_negative?: boolean;
+  idempotency_key?: string;
+}): Promise<void> {
+  assertBackendAccess();
+  const { error } = await supabase.rpc('record_inventory_adjustment_v2', {
+    p_cylinder_type_id: payload.cylinder_type_id,
+    p_stock_bucket: payload.stock_bucket,
+    p_quantity_delta: payload.quantity_delta,
+    p_adjustment_date: payload.adjustment_date,
+    p_reason: payload.reason,
+    p_allow_negative: Boolean(payload.allow_negative),
+    p_idempotency_key: payload.idempotency_key || null,
+  });
+  if (error) {
+    if (error.code === '42883' || error.code === 'PGRST202') {
+      throw new Error('Inventory adjustment requires applying the V2 database migration (20261202000002).');
+    }
+    throw new Error(error.message);
+  }
 }
 
 // -------------------------------------------------------------
@@ -1596,106 +1898,292 @@ export async function updateInventoryOpeningBalances(
   return await getInventoryOpeningBalances();
 }
 
-// Dynamic breakdown of cylinder stock across canonical sizes (4 kg, 12 kg, 17 kg, 21 kg)
-export async function getCylinderStockSummary(): Promise<CylinderStockSummary[]> {
-  const [types, purchases, deliveries, openingBalances] = await Promise.all([
+/**
+ * Returns Asia/Kolkata YYYY-MM-DD string for today.
+ */
+export function getTodayKolkataDate(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+/**
+ * Date-bounded Monthly Inventory & Continuous Carry-Forward Report.
+ * Previous month closing stock automatically equals next month opening stock.
+ */
+export async function getMonthlyInventoryReport(
+  startDate: string,
+  endDate: string
+): Promise<{ start_date: string; end_date: string; items: MonthlyInventoryItem[]; source: 'ledger_rpc' | 'computed_fallback' }> {
+  assertBackendAccess();
+
+  try {
+    const { data, error } = await supabase.rpc('get_monthly_inventory_report', {
+      p_start_date: startDate,
+      p_end_date: endDate,
+    });
+    if (!error && data && Array.isArray(data.items)) {
+      return {
+        start_date: data.start_date || startDate,
+        end_date: data.end_date || endDate,
+        items: data.items as MonthlyInventoryItem[],
+        source: 'ledger_rpc',
+      };
+    }
+    if (error && error.code !== '42883' && error.code !== 'PGRST202') {
+      throw new Error(error.message);
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('Access denied') || err?.message?.includes('End date')) {
+      throw err;
+    }
+  }
+
+  // Fallback computation from existing tables strictly by transaction date (never resetting monthly)
+  const [types, purchases, deliveries, openingBalances, suppPurchases, movementsRes] = await Promise.all([
     getCylinderTypes(),
     getPurchases(),
     getDeliveries(),
     getInventoryOpeningBalances(),
+    getSupplierPurchases().catch(() => []),
+    supabase.from('cylinder_movements').select('*').eq('movement_type', 'returned'),
   ]);
 
-  // Aggregate supplier stock intake
-  const supplierIntakeMap: Record<string, number> = {};
-  try {
-    const suppPurchases = await getSupplierPurchases();
+  const movements = movementsRes.data || [];
+
+  const items: MonthlyInventoryItem[] = types.map((type) => {
+    const openingRec = openingBalances.find((b) => b.cylinder_type_id === type.id);
+    const baseFull = openingRec ? openingRec.opening_full_quantity : 0;
+    const baseEmpty = openingRec?.opening_empty_quantity ?? 0;
+    const baseDamaged = openingRec?.opening_damaged_quantity ?? 0;
+    const baseCustomerHeld = openingRec?.opening_customer_held_quantity ?? 0;
+
+    let priorSuppIn = 0;
+    let periodSuppIn = 0;
+    let priorEmptyToSup = 0;
+    let periodEmptyToSup = 0;
+
     suppPurchases
-      .filter((sp) => sp.status === 'confirmed')
+      .filter((sp) => sp.status === 'confirmed' && sp.invoice_date <= endDate)
       .forEach((sp) => {
         sp.items?.forEach((it) => {
-          const matched = types.find((t) => t.id === it.cylinder_type_id || t.name.toLowerCase().includes(String(it.cylinder_type_id).toLowerCase()));
-          const key = matched ? matched.id : it.cylinder_type_id;
-          supplierIntakeMap[key] = (supplierIntakeMap[key] || 0) + it.quantity;
+          if (it.cylinder_type_id === type.id) {
+            const retQty = Number(it.empty_returned_qty) || 0;
+            if (sp.invoice_date < startDate) {
+              priorSuppIn += it.quantity;
+              priorEmptyToSup += retQty;
+            } else {
+              periodSuppIn += it.quantity;
+              periodEmptyToSup += retQty;
+            }
+          }
         });
       });
-  } catch (e) {
-    // Non-blocking
-  }
 
-  // Aggregate customer cylinder returns from cylinder_movements
-  const returnsMap: Record<string, number> = {};
-  try {
-    const { data: movements } = await supabase
-      .from('cylinder_movements')
-      .select('*')
-      .eq('movement_type', 'returned');
-    (movements || []).forEach((m) => {
-      const qtyMatch = m.notes?.match(/Returned\s+(\d+)\s+cylinders/i);
-      const qty = qtyMatch ? parseInt(qtyMatch[1], 10) : 1;
-      types.forEach((t) => {
-        if (m.notes?.toLowerCase().includes(t.name.toLowerCase()) || m.notes?.toLowerCase().includes(`${t.weight_kg}kg`)) {
-          returnsMap[t.id] = (returnsMap[t.id] || 0) + qty;
-        }
-      });
-    });
-  } catch (e) {
-    // Non-blocking
-  }
-
-  return types.map((type) => {
-    // 1. Total purchased across all customer orders
-    let totalPurchased = 0;
-    purchases.forEach((p) => {
-      p.items?.forEach((item) => {
-        if (item.cylinder_type_id === type.id || item.cylinder_type?.name === type.name) {
-          totalPurchased += item.quantity;
-        }
-      });
-    });
-
-    // 2. Breakdown of active deliveries in transit vs pending allocation
-    let inDelivery = 0;
-    let pendingAllocated = 0;
-    deliveries.forEach((d) => {
-      d.items?.forEach((item) => {
-        if (item.cylinder_type_id === type.id || item.cylinder_type?.name === type.name) {
-          if (d.status === 'out_for_delivery' || d.status === 'assigned') {
-            inDelivery += item.quantity;
-          } else if (d.status === 'pending') {
-            pendingAllocated += item.quantity;
+    let priorSold = 0;
+    let periodSold = 0;
+    purchases
+      .filter((p) => p.status !== 'cancelled' && p.purchase_date <= endDate)
+      .forEach((p) => {
+        p.items?.forEach((it) => {
+          if (it.cylinder_type_id === type.id) {
+            if (p.purchase_date < startDate) {
+              priorSold += it.quantity;
+            } else {
+              periodSold += it.quantity;
+            }
           }
-        }
+        });
       });
+
+    let priorEmptyFromCust = 0;
+    let periodEmptyFromCust = 0;
+    movements.forEach((m: any) => {
+      const mDate = String(m.movement_date || '').slice(0, 10);
+      if (mDate > endDate) return;
+      const matches =
+        m.cylinder_type_id === type.id ||
+        m.notes?.toLowerCase().includes(type.name.toLowerCase()) ||
+        m.notes?.toLowerCase().includes(`${Math.round(type.weight_kg)}kg`) ||
+        m.notes?.toLowerCase().includes(`${Math.round(type.weight_kg)} kg`);
+      if (!matches) return;
+      const qtyMatch = m.notes?.match(/Returned\s+(\d+)\s+cylinders/i);
+      const qty = qtyMatch ? parseInt(qtyMatch[1], 10) : (m.quantity || 1);
+      if (mDate < startDate) {
+        priorEmptyFromCust += qty;
+      } else {
+        periodEmptyFromCust += qty;
+      }
     });
 
-    const returnedCount = returnsMap[type.id] || 0;
-    // With Customer = Total delivered cylinders currently held by customer (purchased - in-transit - pending - returned)
-    const withCustomer = Math.max(0, totalPurchased - inDelivery - pendingAllocated - returnedCount);
-    // Empty stock = cylinders returned to agency warehouse
-    const empty = returnedCount;
+    let inDeliveryQty = 0;
+    deliveries.forEach((d) => {
+      if (d.delivery_date <= endDate && (d.status === 'pending' || d.status === 'assigned' || d.status === 'out_for_delivery')) {
+        d.items?.forEach((it) => {
+          if (it.cylinder_type_id === type.id) {
+            inDeliveryQty += it.quantity;
+          }
+        });
+      }
+    });
 
-    const supplierIntake = supplierIntakeMap[type.id] || 0;
-    
-    // Authoritative Opening Balance from inventory_opening_balances table
-    const openingRec = openingBalances.find((b) => b.cylinder_type_id === type.id);
-    const opening_balance = openingRec ? openingRec.opening_full_quantity : 0;
-    const baseTotal = opening_balance + supplierIntake;
+    const opening_full = baseFull + priorSuppIn - priorSold;
+    const opening_empty = baseEmpty + priorEmptyFromCust - priorEmptyToSup;
+    const opening_customer_held = Math.max(0, baseCustomerHeld + priorSold - priorEmptyFromCust);
 
-    // Available Full Stock = Total Owned - In Delivery - Pending Allocated - With Customer - Empty in Warehouse
-    const available = Math.max(0, baseTotal - pendingAllocated - inDelivery - withCustomer - empty);
+    const closing_full = opening_full + periodSuppIn - periodSold;
+    const closing_empty = opening_empty + periodEmptyFromCust - periodEmptyToSup;
+    const closing_customer_held = Math.max(0, opening_customer_held + periodSold - periodEmptyFromCust);
 
     return {
-      size: type.name,
       cylinder_type_id: type.id,
+      name: type.name,
       weight_kg: type.weight_kg,
-      opening_balance,
-      available,
-      withCustomer,
-      empty,
-      inDelivery,
-      total: baseTotal, // Total inventory owned = opening baseline + confirmed supplier intakes
+      default_price: type.default_price,
+      opening_full,
+      opening_empty,
+      opening_damaged: baseDamaged,
+      opening_customer_held,
+      full_received: periodSuppIn,
+      full_sold: periodSold,
+      empty_from_customers: periodEmptyFromCust,
+      empty_to_suppliers: periodEmptyToSup,
+      damaged_delta: 0,
+      adjustment_full_delta: 0,
+      adjustment_empty_delta: 0,
+      closing_full,
+      closing_empty,
+      closing_damaged: baseDamaged,
+      closing_customer_held,
+      pending_supplier_returns: 0,
+      in_delivery_qty: inDeliveryQty,
     };
   });
+
+  return {
+    start_date: startDate,
+    end_date: endDate,
+    items,
+    source: 'computed_fallback',
+  };
+}
+
+/**
+ * Queries inventory_ledger movement history (falls back to synthesized movements if V2 migration pending).
+ */
+export async function getInventoryLedgerHistory(params?: {
+  startDate?: string;
+  endDate?: string;
+  cylinderTypeId?: string;
+  limit?: number;
+}): Promise<InventoryLedgerEntry[]> {
+  assertBackendAccess();
+  let q = supabase
+    .from('inventory_ledger')
+    .select('*, cylinder_type:cylinder_types(*)')
+    .order('transaction_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(params?.limit ?? 150);
+
+  if (params?.startDate) q = q.gte('transaction_date', params.startDate);
+  if (params?.endDate) q = q.lte('transaction_date', params.endDate);
+  if (params?.cylinderTypeId) q = q.eq('cylinder_type_id', params.cylinderTypeId);
+
+  const { data, error } = await q;
+  if (!error && data) {
+    return data as InventoryLedgerEntry[];
+  }
+
+  // Fallback synthesized ledger from historical tables
+  const [types, purchases, suppPurchases] = await Promise.all([
+    getCylinderTypes(),
+    getPurchases(),
+    getSupplierPurchases().catch(() => []),
+  ]);
+  const typeMap = new Map(types.map((t) => [t.id, t]));
+  const rows: InventoryLedgerEntry[] = [];
+
+  suppPurchases
+    .filter((sp) => sp.status === 'confirmed')
+    .forEach((sp) => {
+      if (params?.startDate && sp.invoice_date < params.startDate) return;
+      if (params?.endDate && sp.invoice_date > params.endDate) return;
+      sp.items?.forEach((it, idx) => {
+        if (params?.cylinderTypeId && it.cylinder_type_id !== params.cylinderTypeId) return;
+        rows.push({
+          id: `fb-sp-${sp.id}-${idx}`,
+          transaction_ref: sp.purchase_code,
+          cylinder_type_id: it.cylinder_type_id,
+          cylinder_type: typeMap.get(it.cylinder_type_id),
+          source_module: 'supplier_purchase',
+          source_id: sp.id,
+          movement_type: 'supplier_purchase_in',
+          transaction_date: sp.invoice_date,
+          full_qty_delta: it.quantity,
+          empty_qty_delta: 0,
+          damaged_qty_delta: 0,
+          customer_held_delta: 0,
+          unit_cost: it.unit_price,
+          notes: `Supplier purchase from ${sp.supplier_name}`,
+          created_at: sp.created_at,
+        });
+      });
+    });
+
+  purchases
+    .filter((p) => p.status !== 'cancelled')
+    .forEach((p) => {
+      if (params?.startDate && p.purchase_date < params.startDate) return;
+      if (params?.endDate && p.purchase_date > params.endDate) return;
+      p.items?.forEach((it, idx) => {
+        if (params?.cylinderTypeId && it.cylinder_type_id !== params.cylinderTypeId) return;
+        rows.push({
+          id: `fb-sale-${p.id}-${idx}`,
+          transaction_ref: p.purchase_code,
+          cylinder_type_id: it.cylinder_type_id,
+          cylinder_type: typeMap.get(it.cylinder_type_id),
+          source_module: 'customer_sale',
+          source_id: p.id,
+          movement_type: 'customer_sale_out',
+          transaction_date: p.purchase_date,
+          full_qty_delta: -it.quantity,
+          empty_qty_delta: 0,
+          damaged_qty_delta: 0,
+          customer_held_delta: it.quantity,
+          unit_cost: it.unit_price,
+          notes: `Sale to ${p.customer?.name || 'Customer'}`,
+          created_at: p.created_at,
+        });
+      });
+    });
+
+  return rows
+    .sort((a, b) => b.transaction_date.localeCompare(a.transaction_date))
+    .slice(0, params?.limit ?? 150);
+}
+
+// Dynamic breakdown of cylinder stock across all configured cylinder types
+export async function getCylinderStockSummary(): Promise<CylinderStockSummary[]> {
+  const today = getTodayKolkataDate();
+  const report = await getMonthlyInventoryReport('2000-01-01', today);
+
+  return report.items.map((item) => ({
+    size: item.name,
+    cylinder_type_id: item.cylinder_type_id,
+    weight_kg: item.weight_kg,
+    opening_balance: item.opening_full,
+    opening_empty: item.opening_empty,
+    available: item.closing_full,
+    withCustomer: item.closing_customer_held,
+    empty: item.closing_empty,
+    damaged: item.closing_damaged,
+    inDelivery: item.in_delivery_qty,
+    pendingSupplierReturns: item.pending_supplier_returns,
+    total: item.opening_full + item.full_received,
+  }));
 }
 
 // -------------------------------------------------------------
@@ -1776,7 +2264,7 @@ export async function updateDeliveryStatus(id: string, newStatus: DeliveryStatus
 export async function getDashboardStats(): Promise<DashboardStats> {
   assertBackendAccess();
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayKolkataDate();
   const currentMonthPrefix = todayStr.substring(0, 7);
 
   const [
@@ -1797,7 +2285,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     supabase.from('customers').select('*', { count: 'exact', head: true }).eq('customer_type', 'company'),
     supabase.from('deliveries').select('*', { count: 'exact', head: true }).eq('delivery_date', todayStr),
     supabase.from('deliveries').select('*', { count: 'exact', head: true }).in('status', ['pending', 'assigned', 'out_for_delivery']),
-    supabase.from('purchases').select('total_gas_amount, purchase_date'),
+    supabase.from('purchases').select('*'),
     supabase.from('payments').select('amount'),
     supabase.from('deposits').select('amount, status'),
     supabase.from('supplier_purchases').select('total_amount, amount_paid, outstanding_amount, invoice_date, status'),
@@ -1810,7 +2298,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
   const todaysDeliveries = todayDelivRes.count ?? 0;
   const pendingDeliveries = pendingDelivRes.count ?? 0;
 
-  const purchases = purchasesRes.data || [];
+  const purchases = (purchasesRes.data || []).filter((p: any) => p.status !== 'cancelled');
   const payments = paymentsRes.data || [];
   const deposits = depositsRes.data || [];
   const supplierPurchases = supplierRes.data || [];
@@ -1823,9 +2311,13 @@ export async function getDashboardStats(): Promise<DashboardStats> {
   const totalPaidAllTime = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
   const outstandingPayments = Math.max(0, totalGasPurchasedAllTime - totalPaidAllTime);
 
-  const totalDepositsHeld = deposits.reduce(
-    (sum, d) => (d.status === 'held' || d.status === 'given' ? sum + (Number(d.amount) || 0) : sum),
-    0
+  const totalDepositsHeld = Math.max(
+    0,
+    deposits.reduce((sum, d) => {
+      if (d.status === 'held' || d.status === 'given') return sum + (Number(d.amount) || 0);
+      if (d.status === 'refunded' || d.status === 'adjusted') return sum - (Number(d.amount) || 0);
+      return sum;
+    }, 0)
   );
 
   const supplierPurchasesMonth = supplierPurchases
@@ -1840,7 +2332,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
   let availableCylinders = 0;
   try {
     const cylinderStock = await getCylinderStockSummary();
-    availableCylinders = cylinderStock.reduce((sum, c) => sum + c.available, 0);
+    availableCylinders = cylinderStock.reduce((sum, c) => sum + Math.max(0, c.available), 0);
   } catch (e) {
     console.warn('Cylinder stock summary error in stats:', e);
   }

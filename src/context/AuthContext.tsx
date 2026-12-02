@@ -327,8 +327,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updatePassword = async (newPassword: string): Promise<{ error?: string; success?: string }> => {
-    if (!newPassword || newPassword.length < 6) {
-      return { error: 'Password must be at least 6 characters long.' };
+    if (!newPassword || newPassword.length < 10 || !/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      return { error: 'Password must be at least 10 characters and include uppercase, lowercase, and a number.' };
     }
 
     if (!isSupabaseActive) {

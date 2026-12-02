@@ -50,20 +50,31 @@ export const Payments: React.FC = () => {
     loadData();
   }, []);
 
-  const totalCollected = payments.reduce((sum, p) => sum + p.amount, 0);
-  const totalDeposits = deposits.reduce((sum, d) => sum + d.amount, 0);
-  const totalSupplierPayable = supplierPayables.reduce((sum, sp) => sum + (sp.outstanding_amount || 0), 0);
+  const totalCollected = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  const totalDeposits = Math.max(
+    0,
+    deposits.reduce((sum, d) => {
+      if (d.status === 'held' || d.status === 'given') return sum + Number(d.amount || 0);
+      if (d.status === 'refunded' || d.status === 'adjusted') return sum - Number(d.amount || 0);
+      return sum;
+    }, 0)
+  );
+  const totalSupplierPayable = supplierPayables
+    .filter((sp) => sp.status === 'confirmed')
+    .reduce((sum, sp) => sum + Number(sp.outstanding_amount || 0), 0);
 
   const customerMap = customers.reduce((acc, c) => {
     acc[c.id] = c;
     return acc;
   }, {} as Record<string, Customer>);
 
-  // Derive Customer Receivables Map
-  const customerPurchasesMap = purchases.reduce((acc, p) => {
-    acc[p.customer_id] = (acc[p.customer_id] || 0) + (p.total_gas_amount || 0);
-    return acc;
-  }, {} as Record<string, number>);
+  // Derive Customer Receivables Map (excluding cancelled sales)
+  const customerPurchasesMap = purchases
+    .filter((p) => p.status !== 'cancelled')
+    .reduce((acc, p) => {
+      acc[p.customer_id] = (acc[p.customer_id] || 0) + (Number(p.total_gas_amount) || 0);
+      return acc;
+    }, {} as Record<string, number>);
 
   const customerPaymentsMap = payments.reduce((acc, p) => {
     acc[p.customer_id] = (acc[p.customer_id] || 0) + (p.amount || 0);

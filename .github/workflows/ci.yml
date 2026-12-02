@@ -1,0 +1,54 @@
+name: CI Quality & Security Gate
+
+on:
+  push:
+    branches:
+      - main
+      - 'feature/**'
+      - 'repair/**'
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build-test-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Lint codebase
+        run: npm run lint
+
+      - name: Production Vite build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://placeholder.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || 'sb_publishable_ci_placeholder' }}
+        run: npm run build
+
+      - name: Secret & safety pattern scan
+        run: |
+          if grep -rn "service_role\|BEGIN RSA PRIVATE KEY\|BEGIN PRIVATE KEY" src/ dist/ netlify.toml; then
+            echo "Forbidden secret material detected"
+            exit 1
+          fi
+
+      - name: Run V2 unit, financial & security tests
+        run: |
+          node test_hardening_verification.mjs
+          node test_v2_verification.mjs
+
+      - name: Dependency audit (critical gate)
+        run: npm audit --audit-level=critical

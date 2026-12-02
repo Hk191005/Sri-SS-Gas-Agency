@@ -171,6 +171,12 @@ export interface Purchase {
   customer?: Customer;
   purchase_date: string;
   total_gas_amount: number;
+  discount_amount?: number;
+  return_amount?: number;
+  tax_amount?: number;
+  status?: 'completed' | 'cancelled' | 'returned';
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
   notes?: string | null;
   created_by?: string | null;
   created_at: string;
@@ -257,6 +263,10 @@ export interface SupplierPurchaseItem {
   unit_price: number;
   tax_amount?: number;
   total_price: number;
+  empty_returned_qty?: number;
+  empty_unreturned_qty?: number;
+  deposit_per_cylinder?: number;
+  deposit_amount?: number;
 }
 
 export interface SupplierPurchase {
@@ -269,9 +279,16 @@ export interface SupplierPurchase {
   invoice_date: string;
   subtotal: number;
   tax_amount: number;
+  additional_charges?: number;
+  discount_amount?: number;
+  deposit_total?: number;
+  empty_returned_qty?: number;
+  empty_unreturned_qty?: number;
   total_amount: number;
   amount_paid: number;
   outstanding_amount: number;
+  payment_method?: PaymentMethod | string;
+  payment_status?: PaymentStatus;
   status: SupplierPurchaseStatus;
   bill_storage_path?: string | null;
   notes?: string | null;
@@ -334,6 +351,10 @@ export interface InventoryOpeningBalance {
   id: string;
   cylinder_type_id: string;
   opening_full_quantity: number;
+  opening_empty_quantity?: number;
+  opening_damaged_quantity?: number;
+  opening_customer_held_quantity?: number;
+  effective_date?: string;
   created_at?: string;
   updated_at?: string;
   updated_by?: string | null;
@@ -345,11 +366,159 @@ export interface CylinderStockSummary {
   cylinder_type_id?: string;
   weight_kg?: number;
   opening_balance?: number;
+  opening_empty?: number;
   available: number;
   withCustomer: number;
   empty: number;
+  damaged?: number;
   inDelivery: number;
+  pendingSupplierReturns?: number;
   total: number;
+}
+
+export interface MonthlyInventoryItem {
+  cylinder_type_id: string;
+  name: string;
+  weight_kg: number;
+  default_price: number;
+  opening_full: number;
+  opening_empty: number;
+  opening_damaged: number;
+  opening_customer_held: number;
+  full_received: number;
+  full_sold: number;
+  empty_from_customers: number;
+  empty_to_suppliers: number;
+  damaged_delta: number;
+  adjustment_full_delta: number;
+  adjustment_empty_delta: number;
+  closing_full: number;
+  closing_empty: number;
+  closing_damaged: number;
+  closing_customer_held: number;
+  pending_supplier_returns: number;
+  in_delivery_qty: number;
+}
+
+export interface InventoryLedgerEntry {
+  id: string;
+  transaction_ref: string;
+  cylinder_type_id: string;
+  cylinder_type?: CylinderType;
+  source_module: string;
+  source_id?: string | null;
+  movement_type: string;
+  transaction_date: string;
+  full_qty_delta: number;
+  empty_qty_delta: number;
+  damaged_qty_delta: number;
+  customer_held_delta: number;
+  unit_cost?: number | null;
+  reversal_of_id?: string | null;
+  notes?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface SupplierDepositSettlement {
+  id: string;
+  supplier_deposit_id: string;
+  settlement_type: 'cash_refund' | 'bank_refund' | 'adjusted_against_purchase' | 'empty_returned_only';
+  cylinders_returned_qty: number;
+  settlement_amount: number;
+  settlement_date: string;
+  reference_purchase_id?: string | null;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface SupplierCylinderDeposit {
+  id: string;
+  supplier_purchase_id?: string | null;
+  supplier_company_id?: string | null;
+  supplier_name: string;
+  cylinder_type_id: string;
+  cylinder_type?: CylinderType;
+  initial_unreturned_qty: number;
+  pending_return_qty: number;
+  deposit_per_cylinder: number;
+  deposit_paid: number;
+  deposit_refunded: number;
+  deposit_adjusted: number;
+  outstanding_deposit: number;
+  status: 'open' | 'partially_settled' | 'settled' | 'voided';
+  deposit_date: string;
+  notes?: string | null;
+  created_at: string;
+  settlements?: SupplierDepositSettlement[];
+}
+
+export type ExpenseClassification = 'business' | 'personal';
+export type ExpenseRecurrenceType = 'one_time' | 'monthly' | 'quarterly' | 'yearly';
+
+export interface ExpensePayment {
+  id: string;
+  expense_id: string;
+  amount: number;
+  payment_method: 'cash' | 'upi' | 'bank_transfer' | 'card' | 'other';
+  payment_date: string;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface Expense {
+  id: string;
+  expense_code: string;
+  title: string;
+  category: string;
+  classification: ExpenseClassification;
+  is_loan_principal: boolean;
+  amount: number;
+  amount_paid: number;
+  expense_date: string;
+  due_date?: string | null;
+  payment_date?: string | null;
+  payment_method: 'cash' | 'upi' | 'bank_transfer' | 'card' | 'other';
+  payment_status: 'paid' | 'partial' | 'pending';
+  recurrence_type: ExpenseRecurrenceType;
+  recurrence_parent_id?: string | null;
+  recurrence_period?: string | null;
+  description?: string | null;
+  receipt_storage_path?: string | null;
+  is_cancelled: boolean;
+  created_at: string;
+  updated_at?: string;
+  payments?: ExpensePayment[];
+}
+
+export interface FinancialReportSummary {
+  start_date: string;
+  end_date: string;
+  costing_method: string;
+  gross_sales_revenue: number;
+  sales_discounts: number;
+  sales_returns: number;
+  net_sales: number;
+  total_supplier_purchases: number;
+  cost_of_goods_sold: number;
+  gross_profit: number;
+  operating_expenses: number;
+  net_operating_profit: number;
+  personal_expenses: number;
+  loan_principal_repayments: number;
+  customer_outstanding_balances: number;
+  supplier_outstanding_balances: number;
+  customer_deposits_held: number;
+  supplier_deposits_refundable: number;
+  inventory_valuation: number;
+  cash_inflows: number;
+  cash_outflows: number;
+  net_cash_movement: number;
+  missing_cost_records: Array<{
+    cylinder_type_id: string;
+    cylinder_name: string;
+    qty_sold: number;
+  }>;
 }
 
 export interface CreateCustomerWithInitialGasInput {

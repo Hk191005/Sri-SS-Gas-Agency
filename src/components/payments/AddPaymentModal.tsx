@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import type { Customer } from '../../types/database.types';
-import { getCustomers, createPayment, getCustomerFinancials } from '../../lib/db';
+import { createPayment, getCustomerFinancials } from '../../lib/db';
+import { SearchableCustomerSelect } from '../customers/SearchableCustomerSelect';
 import { useToast } from '../../context/ToastContext';
 import { useModalEscape } from '../../hooks/useModalEscape';
 import { ModalPortal } from '../common/ModalPortal';
@@ -23,7 +23,6 @@ export const AddPaymentModal: React.FC<AddPaymentModalProps> = ({
 }) => {
   useModalEscape(isOpen, onClose);
   const { showSuccess, showError } = useToast();
-  const [customers, setCustomers] = useState<Customer[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState(preselectedCustomerId || '');
   const [amount, setAmount] = useState<number>(currentOutstanding || 0);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi' | 'bank_transfer' | 'other'>('cash');
@@ -36,29 +35,25 @@ export const AddPaymentModal: React.FC<AddPaymentModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      loadCustomers();
+      setSelectedCustomerId(preselectedCustomerId || '');
+      if (currentOutstanding !== undefined) {
+        setCalculatedDue(currentOutstanding);
+        setAmount(currentOutstanding);
+      } else if (!preselectedCustomerId) {
+        setCalculatedDue(0);
+        setAmount(0);
+      }
+      setErrorMsg('');
     }
-  }, [isOpen]);
+  }, [isOpen, preselectedCustomerId, currentOutstanding]);
 
   useEffect(() => {
     if (selectedCustomerId) {
       loadOutstanding(selectedCustomerId);
+    } else {
+      setCalculatedDue(0);
     }
   }, [selectedCustomerId]);
-
-  const loadCustomers = async () => {
-    try {
-      const res = await getCustomers({ activeOnly: true, limit: 500 });
-      setCustomers(res.customers);
-      if (preselectedCustomerId) {
-        setSelectedCustomerId(preselectedCustomerId);
-      } else if (res.customers.length > 0) {
-        setSelectedCustomerId(res.customers[0].id);
-      }
-    } catch (e) {
-      console.error('Failed to load customers for payment modal', e);
-    }
-  };
 
   const loadOutstanding = async (cust: string) => {
     try {
@@ -143,19 +138,13 @@ export const AddPaymentModal: React.FC<AddPaymentModalProps> = ({
             <label className="block text-xs font-extrabold text-[#525252] dark:text-[#D4D4D4] mb-1">
               Customer <span className="text-[#DC2626]">*</span>
             </label>
-            <select
-              required
+            <SearchableCustomerSelect
+              id="payment-modal-customer-select"
               value={selectedCustomerId}
-              onChange={(e) => setSelectedCustomerId(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl text-xs font-bold text-[#171717] dark:text-white focus:border-[#E31B23] focus:outline-none"
-            >
-              <option value="">-- Select Customer --</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.customer_code} — {c.name} {c.company_name ? `(${c.company_name})` : ''}
-                </option>
-              ))}
-            </select>
+              onChange={(custId) => setSelectedCustomerId(custId)}
+              required
+              placeholder="Search customer by name, SSG ID, mobile or address..."
+            />
           </div>
 
           {/* Current Outstanding Banner */}

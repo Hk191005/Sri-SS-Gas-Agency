@@ -119,7 +119,7 @@ export const Login: React.FC = () => {
                   disabled={loading}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="sshk5318@gmail.com"
+                  placeholder="admin@youragency.com"
                   autoComplete="email"
                   className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#E31B23] focus:ring-2 focus:ring-[#E31B23]/10 disabled:opacity-60"
                 />
@@ -188,19 +188,11 @@ export const Login: React.FC = () => {
             </button>
           </form>
 
-          {/* Administrator Accounts Reference */}
-          <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#2A2A2A] text-center space-y-1">
-            <p className="text-[11px] font-bold text-[#737373]">
-              Authorized Accounts:
+          {/* Authorized Access Notice */}
+          <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#2A2A2A] text-center">
+            <p className="text-[11px] font-semibold text-[#737373]">
+              Restricted to authorized agency administrators. Sessions are audited.
             </p>
-            <div className="flex flex-wrap justify-center gap-2 text-[10px] font-mono text-[#525252] dark:text-[#A3A3A3]">
-              <span className="bg-[#F8FAFC] dark:bg-[#1F1F1F] px-2 py-0.5 rounded border border-[#E5E7EB] dark:border-[#2A2A2A]">
-                sshk5318@gmail.com (Harikanth)
-              </span>
-              <span className="bg-[#F8FAFC] dark:bg-[#1F1F1F] px-2 py-0.5 rounded border border-[#E5E7EB] dark:border-[#2A2A2A]">
-                selvarajkm33@gmail.com (Selvaraj)
-              </span>
-            </div>
           </div>
         </div>
       </div>
@@ -245,7 +237,7 @@ export const Login: React.FC = () => {
                       required
                       value={forgotEmail}
                       onChange={(e) => setForgotEmail(e.target.value)}
-                      placeholder="sshk5318@gmail.com"
+                      placeholder="admin@youragency.com"
                       className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#E31B23] focus:ring-2 focus:ring-[#E31B23]/10"
                     />
                   </div>

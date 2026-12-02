@@ -2,13 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { Customer, CylinderType, AgencySettings, Purchase } from '../types/database.types';
 import {
-  getCustomers,
   getCylinderTypes,
   getAgencySettings,
   getPurchaseById,
   createPurchase,
-  isCustomerActive,
 } from '../lib/db';
+import { AGENCY_BRANDING } from '../lib/constants';
+import { SearchableCustomerSelect } from '../components/customers/SearchableCustomerSelect';
 import {
   generateCustomerInvoicePdf,
   numberToWordsINR,
@@ -56,7 +56,7 @@ export const Billing: React.FC = () => {
   const [billingType, setBillingType] = useState<'regular' | 'gst'>('regular');
 
   // Master Data
-  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [selectedCustomerRecord, setSelectedCustomerRecord] = useState<Customer | null>(null);
   const [cylinderTypes, setCylinderTypes] = useState<CylinderType[]>([]);
   const [agencySettings, setAgencySettings] = useState<AgencySettings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -95,7 +95,7 @@ export const Billing: React.FC = () => {
 
   // Helper to reliably resolve customer information from both dropdown selection and manual inputs
   const getResolvedCustomerDetails = () => {
-    const matchedCustomer = customers.find((c) => c.id === selectedCustomerId);
+    const matchedCustomer = selectedCustomerRecord;
     return {
       name: (customerName.trim() || matchedCustomer?.name?.trim() || '').trim(),
       company: (customerCompany.trim() || matchedCustomer?.company_name?.trim() || '').trim(),
@@ -104,7 +104,7 @@ export const Billing: React.FC = () => {
       city: (customerCity.trim() || matchedCustomer?.city?.trim() || 'Tiruppur').trim(),
       state: (customerState.trim() || 'Tamil Nadu').trim(),
       stateCode: (customerStateCode.trim() || '33').trim(),
-      gstin: (customerGstin.trim() || (matchedCustomer?.customer_type === 'company' ? '33AAAAA0000A1Z5' : '')).trim(),
+      gstin: customerGstin.trim(),
     };
   };
 
@@ -121,6 +121,7 @@ export const Billing: React.FC = () => {
 
     if (sale.customer) {
       const c = sale.customer;
+      setSelectedCustomerRecord(c);
       setCustomerName(c.name || '');
       setCustomerCompany(c.company_name || '');
       setCustomerPhone(c.phone || '');
@@ -129,7 +130,7 @@ export const Billing: React.FC = () => {
       setCustomerCity(c.city || 'Tiruppur');
       setCustomerState('Tamil Nadu');
       setCustomerStateCode('33');
-      setCustomerGstin(c.customer_type === 'company' ? '33AAAAA0000A1Z5' : '');
+      setCustomerGstin('');
     }
 
     if (sale.items && sale.items.length > 0) {
@@ -173,15 +174,12 @@ export const Billing: React.FC = () => {
   const loadMasterData = async () => {
     setLoading(true);
     try {
-      const [custList, types, settings, existingSale] = await Promise.all([
-        getCustomers({ limit: 1000, activeOnly: true }),
+      const [types, settings, existingSale] = await Promise.all([
         getCylinderTypes(),
         getAgencySettings(),
         saleId ? getPurchaseById(saleId).catch(() => null) : Promise.resolve(null),
       ]);
 
-      const activeList = (custList.customers || []).filter(isCustomerActive);
-      setCustomers(activeList);
       const resolvedTypes = types || [];
       setCylinderTypes(resolvedTypes);
       setAgencySettings(settings);
@@ -240,10 +238,11 @@ export const Billing: React.FC = () => {
     generateNextInvoiceNumber();
   }, [billingType, saleId]);
 
-  // When a customer is selected from dropdown
-  const handleCustomerSelect = (customerId: string) => {
+  // When a customer is selected from SearchableCustomerSelect
+  const handleCustomerSelect = (customerId: string, c: Customer | null) => {
     setSelectedCustomerId(customerId);
-    if (!customerId) {
+    setSelectedCustomerRecord(c);
+    if (!customerId || !c) {
       setCustomerName('');
       setCustomerCompany('');
       setCustomerPhone('');
@@ -255,18 +254,15 @@ export const Billing: React.FC = () => {
       return;
     }
 
-    const c = customers.find((cust) => cust.id === customerId);
-    if (c) {
-      setCustomerName(c.name);
-      setCustomerCompany(c.company_name || '');
-      setCustomerPhone(c.phone || '');
-      const fullAddr = [c.street, c.area1, c.area2, c.landmark].filter(Boolean).join(', ');
-      setCustomerAddress(fullAddr || 'Tiruppur');
-      setCustomerCity(c.city || 'Tiruppur');
-      setCustomerState('Tamil Nadu');
-      setCustomerStateCode('33');
-      setCustomerGstin(c.customer_type === 'company' ? '33AAAAA0000A1Z5' : '');
-    }
+    setCustomerName(c.name);
+    setCustomerCompany(c.company_name || '');
+    setCustomerPhone(c.phone || '');
+    const fullAddr = [c.street, c.area1, c.area2, c.landmark].filter(Boolean).join(', ');
+    setCustomerAddress(fullAddr || 'Tiruppur');
+    setCustomerCity(c.city || 'Tiruppur');
+    setCustomerState('Tamil Nadu');
+    setCustomerStateCode('33');
+    setCustomerGstin('');
   };
 
   // Item Row manipulations
@@ -405,11 +401,11 @@ export const Billing: React.FC = () => {
       invoiceDate,
       supplyDate,
       vehicleNumber: vehicleNumber.trim() || undefined,
-      agencyName: agencySettings?.agency_name || 'SRI SS GAS AGENCY',
-      agencyAddress: agencySettings?.address || '10/699, MP COMPLEX, Karaipudur Main Rd, Chinnakarai, Tiruppur, Tamil Nadu 641605',
-      agencyPhone: agencySettings?.phone || '+91 86672109929',
-      agencyEmail: agencySettings?.email || 'srissgasagency@gmail.com',
-      agencyGstin: '33AAAAA0000A1Z5',
+      agencyName: agencySettings?.agency_name || AGENCY_BRANDING.NAME,
+      agencyAddress: agencySettings?.address || AGENCY_BRANDING.DEFAULT_ADDRESS,
+      agencyPhone: agencySettings?.phone || AGENCY_BRANDING.DEFAULT_PHONE,
+      agencyEmail: agencySettings?.email || 'contact@srissgas.com',
+      agencyGstin: '',
       agencyState: 'Tamil Nadu',
       agencyStateCode: '33',
       customerName: cust.name || 'Valued Customer',
@@ -653,23 +649,18 @@ export const Billing: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              {/* Dropdown Customer Selector */}
+              {/* Searchable Customer Selector */}
               <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-[#525252] dark:text-[#D4D4D4] mb-1">
-                  Select Existing Customer (Optional)
+                <label htmlFor="billing-customer-search" className="block text-[11px] font-bold text-[#525252] dark:text-[#D4D4D4] mb-1">
+                  Search & Select Existing Customer (Optional)
                 </label>
-                <select
+                <SearchableCustomerSelect
+                  id="billing-customer-search"
+                  ariaLabel="Search Existing Customer"
                   value={selectedCustomerId}
-                  onChange={(e) => handleCustomerSelect(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-[#FAFAFA] dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl font-bold text-[#171717] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#E31B23]/20"
-                >
-                  <option value="">-- Choose Registered Customer or Enter Manually --</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.customer_code}) {c.company_name ? `· ${c.company_name}` : ''} - {c.phone}
-                    </option>
-                  ))}
-                </select>
+                  onChange={handleCustomerSelect}
+                  placeholder="Search by customer name, SSG ID, mobile, business or address..."
+                />
               </div>
 
               <div>
@@ -742,7 +733,7 @@ export const Billing: React.FC = () => {
                       type="text"
                       value={customerGstin}
                       onChange={(e) => setCustomerGstin(e.target.value.toUpperCase())}
-                      placeholder="e.g. 33AAAAA0000A1Z5"
+                      placeholder="Enter 15-character GSTIN (if registered)"
                       className="w-full px-3.5 py-2 bg-white dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl font-mono uppercase font-semibold text-[#171717] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#E31B23]/20"
                     />
                   </div>

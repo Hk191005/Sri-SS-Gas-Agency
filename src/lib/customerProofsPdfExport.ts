@@ -38,8 +38,25 @@ export interface CustomerProofExportSummary {
   customers: CustomerWithProofDocs[];
 }
 
+export interface InaccessibleDocumentInfo {
+  customerId: string;
+  customerCode: string;
+  customerName: string;
+  documentType: DocumentType;
+  reason: string;
+}
+
+export interface ProofAccessibilityCheckResult {
+  selectedCustomerCount: number;
+  customersWithAvailableProofs: number;
+  customersWithMissingProofs: number;
+  availableDocsCount: number;
+  inaccessibleDocsCount: number;
+  inaccessibleDocuments: InaccessibleDocumentInfo[];
+}
+
 export interface ExportProgressUpdate {
-  phase: 'fetching_records' | 'downloading_proofs' | 'rendering_pdf' | 'saving' | 'complete' | 'error';
+  phase: 'fetching_records' | 'verifying_proofs' | 'downloading_proofs' | 'rendering_pdf' | 'saving' | 'complete' | 'cancelled' | 'error';
   currentCustomerIndex?: number;
   totalCustomers?: number;
   currentCustomerName?: string;
@@ -105,55 +122,91 @@ export function formatCustomerFullAddress(c: Customer): string {
 }
 
 /**
- * Fetches all active customers and their proof documents from Supabase.
- * Enforces authoritative customer lifecycle status and document deduplication.
+ * Fetches active customers and their proof documents from Supabase.
+ * Uses server-side prepare_customer_proof_export RPC when deployed, with RLS-enforced fallback.
  */
-export async function fetchActiveCustomersAndProofsSummary(): Promise<CustomerProofExportSummary> {
+export async function fetchActiveCustomersAndProofsSummary(
+  selectedCustomerIds?: string[]
+): Promise<CustomerProofExportSummary> {
   if (!isSupabaseConfigured()) {
     throw new SupabaseNotConfiguredError();
   }
 
-  // 1. Fetch all active customers from Supabase
-  const { data: rawCustomers, error: custError } = await supabase
-    .from('customers')
-    .select('*')
-    .eq('is_active', true)
-    .is('deleted_at', null);
+  let activeCustomers: Customer[] = [];
+  let allDocuments: CustomerDocument[] = [];
 
-  if (custError) {
-    throw new Error(`Failed to load active customers: ${custError.message}`);
+  const distinctRequested = selectedCustomerIds && selectedCustomerIds.length > 0
+    ? Array.from(new Set(selectedCustomerIds.filter(Boolean)))
+    : null;
+
+  // Primary: server-side authorized & rate-limited RPC
+  let rpcSucceeded = false;
+  try {
+    const { data: rpcData, error: rpcError } = await supabase.rpc('prepare_customer_proof_export', {
+      p_customer_ids: distinctRequested,
+    });
+    if (!rpcError && rpcData) {
+      activeCustomers = ((rpcData.customers || []) as Customer[]).filter(isCustomerActive);
+      allDocuments = (rpcData.documents || []) as CustomerDocument[];
+      rpcSucceeded = true;
+    } else if (rpcError && !rpcError.message?.includes('Could not find the function') && rpcError.code !== 'PGRST202' && rpcError.code !== '42883') {
+      throw new Error(rpcError.message);
+    }
+  } catch (err: any) {
+    if (err?.message && (err.message.includes('Access denied') || err.message.includes('RATE_LIMIT_EXCEEDED') || err.message.includes('Authentication required'))) {
+      throw err;
+    }
   }
 
-  // Double-verify with authoritative lifecycle evaluator
-  const activeCustomers = (rawCustomers || []).filter(isCustomerActive);
+  // Fallback when V2 RPC is not yet migrated in target DB
+  if (!rpcSucceeded) {
+    let query = supabase
+      .from('customers')
+      .select('*')
+      .eq('is_active', true)
+      .is('deleted_at', null);
 
-  // Sort alphabetically by customer name
-  activeCustomers.sort((a, b) =>
+    if (distinctRequested && distinctRequested.length > 0) {
+      query = query.in('id', distinctRequested);
+    }
+
+    const { data: rawCustomers, error: custError } = await query;
+    if (custError) {
+      throw new Error(`Failed to load active customers: ${custError.message}`);
+    }
+
+    activeCustomers = (rawCustomers || []).filter(isCustomerActive);
+    const activeCustomerIds = activeCustomers.map((c) => c.id);
+
+    if (activeCustomerIds.length > 0) {
+      const { data: rawDocs, error: docError } = await supabase
+        .from('customer_documents')
+        .select('*')
+        .in('customer_id', activeCustomerIds)
+        .order('uploaded_at', { ascending: false });
+
+      if (docError) {
+        throw new Error(`Failed to load customer proof documents: ${docError.message}`);
+      }
+      allDocuments = (rawDocs || []) as CustomerDocument[];
+    }
+  }
+
+  // Deduplicate customers by ID and sort alphabetically by customer name
+  const uniqueCustomerMap = new Map<string, Customer>();
+  for (const c of activeCustomers) {
+    if (!uniqueCustomerMap.has(c.id)) {
+      uniqueCustomerMap.set(c.id, c);
+    }
+  }
+  const dedupedCustomers = Array.from(uniqueCustomerMap.values()).sort((a, b) =>
     (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' })
   );
-
-  const activeCustomerIds = activeCustomers.map((c) => c.id);
-
-  // 2. Fetch all proof documents for these active customers
-  let allDocuments: CustomerDocument[] = [];
-  if (activeCustomerIds.length > 0) {
-    const { data: rawDocs, error: docError } = await supabase
-      .from('customer_documents')
-      .select('*')
-      .in('customer_id', activeCustomerIds)
-      .order('uploaded_at', { ascending: false });
-
-    if (docError) {
-      throw new Error(`Failed to load customer proof documents: ${docError.message}`);
-    }
-    allDocuments = (rawDocs || []) as CustomerDocument[];
-  }
 
   // 3. Deduplicate documents per customer referring to identical storage objects
   const docsByCustomerId = new Map<string, CustomerDocument[]>();
   for (const doc of allDocuments) {
     const list = docsByCustomerId.get(doc.customer_id) || [];
-    // Deduplicate repeated records pointing to the same storage_path
     const isDuplicate = list.some(
       (existing) =>
         existing.storage_path === doc.storage_path ||
@@ -168,7 +221,7 @@ export async function fetchActiveCustomersAndProofsSummary(): Promise<CustomerPr
   }
 
   // 4. Build consolidated active customer records with proof status
-  const preparedList: CustomerWithProofDocs[] = activeCustomers.map((customer) => {
+  const preparedList: CustomerWithProofDocs[] = dedupedCustomers.map((customer) => {
     const documents = docsByCustomerId.get(customer.id) || [];
     return {
       customer,
@@ -189,6 +242,109 @@ export async function fetchActiveCustomersAndProofsSummary(): Promise<CustomerPr
     customersWithoutDocsCount,
     totalAvailableDocsCount,
     customers: preparedList,
+  };
+}
+
+/**
+ * Verifies private storage accessibility for all documents belonging to selected customers
+ * using short-lived signed URLs (120s TTL) prior to PDF generation.
+ */
+export async function verifySelectedCustomersProofAccessibility(
+  selectedCustomers: CustomerWithProofDocs[]
+): Promise<ProofAccessibilityCheckResult> {
+  if (!isSupabaseConfigured()) {
+    throw new SupabaseNotConfiguredError();
+  }
+
+  const deduped = Array.from(new Map(selectedCustomers.map((c) => [c.customer.id, c])).values());
+  let customersWithAvailableProofs = 0;
+  let customersWithMissingProofs = 0;
+  let availableDocsCount = 0;
+  const inaccessibleDocuments: InaccessibleDocumentInfo[] = [];
+
+  const allDocItems: Array<{ customer: Customer; doc: CustomerDocument }> = [];
+  for (const item of deduped) {
+    if (!item.documents || item.documents.length === 0) {
+      customersWithMissingProofs++;
+    } else {
+      for (const doc of item.documents) {
+        allDocItems.push({ customer: item.customer, doc });
+      }
+    }
+  }
+
+  // Batch create short-lived signed URLs (50 paths per call)
+  const signedMap = new Map<string, { signedUrl: string | null; error: string | null }>();
+  const batchSize = 50;
+  for (let i = 0; i < allDocItems.length; i += batchSize) {
+    const batch = allDocItems.slice(i, i + batchSize);
+    const paths = batch.map((b) => b.doc.storage_path);
+    const { data, error } = await supabase.storage
+      .from('customer-documents')
+      .createSignedUrls(paths, 120);
+
+    if (error || !data) {
+      for (const b of batch) {
+        signedMap.set(b.doc.storage_path, {
+          signedUrl: null,
+          error: error?.message || 'Storage authorization failed',
+        });
+      }
+    } else {
+      data.forEach((entry, idx) => {
+        const pathKey = entry.path || batch[idx]?.doc.storage_path;
+        signedMap.set(pathKey, {
+          signedUrl: entry.signedUrl || null,
+          error: entry.error || null,
+        });
+      });
+    }
+  }
+
+  for (const item of deduped) {
+    if (!item.documents || item.documents.length === 0) continue;
+    let customerHasAccessibleDoc = false;
+    for (const doc of item.documents) {
+      const signed = signedMap.get(doc.storage_path);
+      const isPdf =
+        (doc.mime_type && doc.mime_type.toLowerCase().includes('pdf')) ||
+        (doc.original_filename && doc.original_filename.toLowerCase().endsWith('.pdf'));
+
+      if (!signed?.signedUrl || signed.error) {
+        inaccessibleDocuments.push({
+          customerId: item.customer.id,
+          customerCode: item.customer.customer_code,
+          customerName: item.customer.name,
+          documentType: doc.document_type,
+          reason: signed?.error || 'Object missing or inaccessible in private storage',
+        });
+      } else if (isPdf) {
+        inaccessibleDocuments.push({
+          customerId: item.customer.id,
+          customerCode: item.customer.customer_code,
+          customerName: item.customer.name,
+          documentType: doc.document_type,
+          reason: 'PDF document format cannot be embedded as raster image (notice page will be rendered)',
+        });
+      } else {
+        availableDocsCount++;
+        customerHasAccessibleDoc = true;
+      }
+    }
+    if (customerHasAccessibleDoc) {
+      customersWithAvailableProofs++;
+    } else {
+      customersWithMissingProofs++;
+    }
+  }
+
+  return {
+    selectedCustomerCount: deduped.length,
+    customersWithAvailableProofs,
+    customersWithMissingProofs,
+    availableDocsCount,
+    inaccessibleDocsCount: inaccessibleDocuments.length,
+    inaccessibleDocuments,
   };
 }
 
@@ -217,11 +373,11 @@ export async function downloadAndDecodeDocumentImage(
     // Fallback if download throws
   }
 
-  // Secondary retrieval strategy: short-lived authenticated signed URL
+  // Secondary retrieval strategy: short-lived authenticated signed URL (120s TTL)
   if (!blob) {
     const { data: signedData, error: signError } = await supabase.storage
       .from('customer-documents')
-      .createSignedUrl(doc.storage_path, 300);
+      .createSignedUrl(doc.storage_path, 120);
 
     if (signError || !signedData?.signedUrl) {
       throw new Error(
@@ -893,56 +1049,83 @@ export function renderCustomerProofDocumentPage(
 
   } else if (decodedImages.length >= 2) {
     // ---------------------------------------------------------
-    // MULTIPLE PROOF DOCUMENTS: Stacked Layout on Page 2 preserving aspect ratio
+    // MULTIPLE PROOF DOCUMENTS: Stacked (2) or 2x2 Grid (3-4) preserving aspect ratio
     // ---------------------------------------------------------
-    const count = Math.min(decodedImages.length, 2);
-    const gap = 8;
-    const subBoxHeight = (availableCanvasHeight - 16 - gap * (count - 1)) / count;
-    const subBoxWidth = contentWidth - 4;
+    if (decodedImages.length === 2) {
+      const gap = 8;
+      const subBoxHeight = (availableCanvasHeight - 16 - gap) / 2;
+      const subBoxWidth = contentWidth - 4;
 
-    decodedImages.slice(0, 2).forEach((imgDetails, idx) => {
-      const subAreaY = canvasTop + idx * (subBoxHeight + gap);
-      const maxSubImgHeight = subBoxHeight - 10;
-      const fit = calculateFitDimensions(
-        imgDetails.width,
-        imgDetails.height,
-        subBoxWidth - 4,
-        maxSubImgHeight
-      );
-
-      const renderX = margin + 2 + (subBoxWidth - fit.width) / 2;
-      const renderY = subAreaY + 5 + (maxSubImgHeight - fit.height) / 2;
-
-      // Card frame
-      doc.setFillColor(255, 255, 255);
-      doc.setDrawColor(borderGray[0], borderGray[1], borderGray[2]);
-      doc.roundedRect(margin + 2, subAreaY, subBoxWidth, subBoxHeight, 2, 2, 'FD');
-
-      // Caption top of card
-      const docLabel = DOCUMENT_TYPE_LABELS[imgDetails.documentType] || imgDetails.documentType.toUpperCase();
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(darkGray[0], darkGray[1], darkGray[2]);
-      doc.text(`Proof Document #${idx + 1}: ${docLabel} (${imgDetails.originalFilename})`, margin + 6, subAreaY + 4.5);
-
-      // Embed image
-      try {
-        doc.addImage(
-          imgDetails.dataUrl,
-          imgDetails.format,
-          renderX,
-          renderY,
-          fit.width,
-          fit.height,
-          undefined,
-          'FAST'
+      decodedImages.forEach((imgDetails, idx) => {
+        const subAreaY = canvasTop + idx * (subBoxHeight + gap);
+        const maxSubImgHeight = subBoxHeight - 10;
+        const fit = calculateFitDimensions(
+          imgDetails.width,
+          imgDetails.height,
+          subBoxWidth - 4,
+          maxSubImgHeight
         );
-      } catch (e: any) {
-        doc.setFontSize(7.5);
-        doc.setTextColor(primaryRed[0], primaryRed[1], primaryRed[2]);
-        doc.text(`Image rendering note: ${e.message}`, renderX + 4, renderY + 10);
-      }
-    });
+
+        const renderX = margin + 2 + (subBoxWidth - fit.width) / 2;
+        const renderY = subAreaY + 5 + (maxSubImgHeight - fit.height) / 2;
+
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(borderGray[0], borderGray[1], borderGray[2]);
+        doc.roundedRect(margin + 2, subAreaY, subBoxWidth, subBoxHeight, 2, 2, 'FD');
+
+        const docLabel = DOCUMENT_TYPE_LABELS[imgDetails.documentType] || imgDetails.documentType.toUpperCase();
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(darkGray[0], darkGray[1], darkGray[2]);
+        doc.text(`Proof Document #${idx + 1}: ${docLabel} (${imgDetails.originalFilename})`, margin + 6, subAreaY + 4.5);
+
+        try {
+          doc.addImage(imgDetails.dataUrl, imgDetails.format, renderX, renderY, fit.width, fit.height, undefined, 'FAST');
+        } catch (e: any) {
+          doc.setFontSize(7.5);
+          doc.setTextColor(primaryRed[0], primaryRed[1], primaryRed[2]);
+          doc.text(`Image rendering note: ${e.message}`, renderX + 4, renderY + 10);
+        }
+      });
+    } else {
+      // 3-4 proof images rendered in a clean 2-column grid
+      const shown = decodedImages.slice(0, 4);
+      const gap = 6;
+      const cols = 2;
+      const rows = Math.ceil(shown.length / cols);
+      const cellWidth = (contentWidth - gap) / cols;
+      const cellHeight = (availableCanvasHeight - 16 - gap * (rows - 1)) / rows;
+
+      shown.forEach((imgDetails, idx) => {
+        const colIdx = idx % cols;
+        const rowIdx = Math.floor(idx / cols);
+        const cellX = margin + colIdx * (cellWidth + gap);
+        const cellY = canvasTop + rowIdx * (cellHeight + gap);
+        const maxSubImgHeight = cellHeight - 10;
+        const fit = calculateFitDimensions(imgDetails.width, imgDetails.height, cellWidth - 4, maxSubImgHeight);
+
+        const renderX = cellX + (cellWidth - fit.width) / 2;
+        const renderY = cellY + 6 + (maxSubImgHeight - fit.height) / 2;
+
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(borderGray[0], borderGray[1], borderGray[2]);
+        doc.roundedRect(cellX, cellY, cellWidth, cellHeight, 2, 2, 'FD');
+
+        const docLabel = DOCUMENT_TYPE_LABELS[imgDetails.documentType] || imgDetails.documentType.toUpperCase();
+        doc.setFontSize(6.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(darkGray[0], darkGray[1], darkGray[2]);
+        doc.text(`#${idx + 1}: ${docLabel}`, cellX + 3, cellY + 4.5);
+
+        try {
+          doc.addImage(imgDetails.dataUrl, imgDetails.format, renderX, renderY, fit.width, fit.height, undefined, 'FAST');
+        } catch (e: any) {
+          doc.setFontSize(7);
+          doc.setTextColor(primaryRed[0], primaryRed[1], primaryRed[2]);
+          doc.text(`Image error: ${e.message}`, renderX + 2, renderY + 8);
+        }
+      });
+    }
 
     const captionY = canvasBottom - 2;
     doc.setFontSize(7);
@@ -1072,20 +1255,35 @@ export function renderCustomerProofDocumentPage(
  */
 export async function generateBulkCustomerProofPdf(
   summary: CustomerProofExportSummary,
-  onProgress?: (progress: ExportProgressUpdate) => void
+  onProgress?: (progress: ExportProgressUpdate) => void,
+  options?: { signal?: AbortSignal; mode?: 'selective' | 'all_active' }
 ): Promise<GeneratedPdfResult> {
-  const { customers } = summary;
+  // Deduplicate customers by ID and verify active lifecycle status
+  const uniqueMap = new Map<string, CustomerWithProofDocs>();
+  for (const item of summary.customers) {
+    if (isCustomerActive(item.customer) && !uniqueMap.has(item.customer.id)) {
+      uniqueMap.set(item.customer.id, item);
+    }
+  }
+  const customers = Array.from(uniqueMap.values()).sort((a, b) =>
+    (a.customer.name || '').localeCompare(b.customer.name || '', undefined, { sensitivity: 'base' })
+  );
+
   const totalCustomers = customers.length;
   const totalPages = totalCustomers * 2; // EXACTLY TWO PAGES PER CUSTOMER
 
   if (totalCustomers === 0) {
-    throw new Error('No active customer accounts available for export.');
+    throw new Error('No active customer accounts selected for export.');
+  }
+
+  if (options?.signal?.aborted) {
+    throw new Error('EXPORT_CANCELLED');
   }
 
   onProgress?.({
     phase: 'downloading_proofs',
     percent: 5,
-    message: `Starting bulk export for ${totalCustomers} active customers (${totalPages} pages total)...`,
+    message: `Starting PDF export for ${totalCustomers} selected active customer(s) (${totalPages} pages total)...`,
     totalCustomers,
   });
 
@@ -1101,6 +1299,16 @@ export async function generateBulkCustomerProofPdf(
 
   // Controlled sequential processing with cooperative event loop yielding
   for (let i = 0; i < totalCustomers; i++) {
+    if (options?.signal?.aborted) {
+      onProgress?.({
+        phase: 'cancelled',
+        percent: 0,
+        message: 'PDF export cancelled by administrator.',
+        totalCustomers,
+      });
+      throw new Error('EXPORT_CANCELLED');
+    }
+
     const item = customers[i];
     const customer = item.customer;
 
@@ -1114,7 +1322,7 @@ export async function generateBulkCustomerProofPdf(
       message: `Processing customer ${i + 1} of ${totalCustomers}: ${customer.name} (Pages ${i * 2 + 1}-${i * 2 + 2} of ${totalPages})...`,
     });
 
-    // Yield control so UI updates smoothly
+    // Yield control so UI remains responsive for large exports
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const decodedImages: DecodedImageDetails[] = [];
@@ -1122,12 +1330,14 @@ export async function generateBulkCustomerProofPdf(
 
     if (item.documents.length > 0) {
       for (const d of item.documents) {
+        if (options?.signal?.aborted) {
+          throw new Error('EXPORT_CANCELLED');
+        }
         try {
           const img = await downloadAndDecodeDocumentImage(d);
           decodedImages.push(img);
           embeddedImagesCount++;
         } catch (err: any) {
-          console.warn(`Could not load document ${d.original_filename} for ${customer.name}:`, err);
           if (err.message?.includes('PDF_FORMAT_NOT_IMAGE')) {
             errorMessage = `Document is in PDF format (${d.original_filename}). Embedded image preview is unsupported for PDF format; original file remains archived in vault.`;
           } else {
@@ -1146,7 +1356,6 @@ export async function generateBulkCustomerProofPdf(
     const page1Number = i * 2 + 1;
     const page2Number = i * 2 + 2;
 
-    // PAGE 1 OF CUSTOMER: Information
     if (i > 0) {
       doc.addPage('a4', 'portrait');
     }
@@ -1161,7 +1370,6 @@ export async function generateBulkCustomerProofPdf(
       decodedImages.length === 0 ? errorMessage : undefined
     );
 
-    // PAGE 2 OF CUSTOMER: Actual Proof Document
     doc.addPage('a4', 'portrait');
     renderCustomerProofDocumentPage(
       doc,
@@ -1182,18 +1390,22 @@ export async function generateBulkCustomerProofPdf(
     totalCustomers,
   });
 
-  // Small delay for finalization
   await new Promise((resolve) => setTimeout(resolve, 10));
 
   const todayStr = new Date().toISOString().split('T')[0];
-  const fileName = `SRI_SS_GAS_AGENCY_Active_Customers_Proofs_${todayStr}.pdf`;
+  const fileName =
+    options?.mode === 'selective'
+      ? `SRI_SS_GAS_AGENCY_Selected_Customers_${totalCustomers}_Proofs_${todayStr}.pdf`
+      : `SRI_SS_GAS_AGENCY_Active_Customers_Proofs_${todayStr}.pdf`;
 
-  // Log audit in Supabase
+  // Log audit in Supabase without sensitive document contents or filenames
   try {
     const { data: authData } = await supabase.auth.getSession();
     const userId = authData?.session?.user?.id || undefined;
-    await logAudit('Bulk Customer Proofs PDF Exported', 'customers', userId, {
-      total_active_customers: totalCustomers,
+    await logAudit('Customer Proofs PDF Exported', 'customers', userId, {
+      mode: options?.mode || 'selective',
+      selected_customer_count: totalCustomers,
+      selected_customer_codes: customers.slice(0, 100).map((c) => c.customer.customer_code),
       total_pages_generated: totalPages,
       proofs_embedded: embeddedImagesCount,
       missing_proofs_count: customersWithMissingDocs.length,
@@ -1210,7 +1422,6 @@ export async function generateBulkCustomerProofPdf(
     totalCustomers,
   });
 
-  // Save / trigger download if running in browser
   if (typeof window !== 'undefined') {
     doc.save(fileName);
   }
@@ -1220,7 +1431,7 @@ export async function generateBulkCustomerProofPdf(
   onProgress?.({
     phase: 'complete',
     percent: 100,
-    message: `Export complete! ${totalPages} pages generated (${totalCustomers} active customers × 2 pages).`,
+    message: `Export complete! ${totalPages} pages generated (${totalCustomers} selected customers × 2 pages).`,
     totalCustomers,
   });
 
