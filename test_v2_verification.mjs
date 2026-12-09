@@ -9,17 +9,12 @@ import path from 'node:path';
 import { createServer } from 'vite';
 import { createClient } from '@supabase/supabase-js';
 import { jsPDF } from 'jspdf';
+import { loadLocalEnvIfPresent, validateSupabaseEnv } from './scripts/ci-env.mjs';
 
-if (fs.existsSync('.env')) {
-  for (const line of fs.readFileSync('.env', 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq > 0 && !process.env[trimmed.slice(0, eq)]) {
-      process.env[trimmed.slice(0, eq)] = trimmed.slice(eq + 1).replace(/^['"]|['"]$/g, '');
-    }
-  }
-}
+const args = new Set(process.argv.slice(2));
+const offlineOnly = args.has('--offline');
+
+loadLocalEnvIfPresent('.env');
 
 let passed = 0;
 let failed = 0;
@@ -328,21 +323,21 @@ try {
   });
 
   console.log('\n--- 6. LIVE SUPABASE ANONYMOUS AUTHORIZATION CHECKS ---');
-  const url = process.env.VITE_SUPABASE_URL;
-  const key = process.env.VITE_SUPABASE_ANON_KEY;
-  if (url && key) {
-    const sb = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-    let networkAvailable = true;
-    const probe = await sb.from('customers').select('id', { count: 'exact', head: true });
-    if (probe.error && (probe.error.message || '').includes('fetch failed')) {
-      networkAvailable = false;
-      console.log('INFO: Offline sandbox detected — run with BypassSandbox:true for live Supabase RLS checks.');
-    }
+  if (offlineOnly) {
+    console.log('INFO: Offline CI mode active — live database authorization checks are separated into test_db_integration_v2.mjs.');
+  } else {
+    const validated = validateSupabaseEnv({ required: false });
+    if (!validated.valid) {
+      fail('Live Supabase environment configuration check', new Error(validated.error));
+    } else {
+      const sb = createClient(validated.url, validated.anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
 
-    if (networkAvailable) {
       await check('Anonymous SELECT on customers, purchases, payments returns zero rows under RLS', async () => {
         for (const tbl of ['customers', 'purchases', 'payments', 'supplier_purchases', 'audit_logs']) {
           const r = await sb.from(tbl).select('id').limit(5);
+          assert.ok(!r.error?.message?.toLowerCase().includes('fetch failed'), `Network failure querying ${tbl}: ${r.error?.message}`);
           assert.equal(r.data ? r.data.length : 0, 0, `Anon saw rows in ${tbl}`);
         }
         return '5 core tables locked against anon access';
@@ -350,6 +345,7 @@ try {
 
       await check('Anonymous upload / signed access on customer-documents bucket fails', async () => {
         const res = await sb.storage.from('customer-documents').list();
+        assert.ok(!res.error?.message?.toLowerCase().includes('fetch failed'), 'Network failure listing private bucket');
         assert.ok(res.error || !res.data || res.data.length === 0, 'Anon listed private storage bucket');
         return 'private storage bucket enforced';
       });
@@ -360,7 +356,7 @@ try {
           ['update_supplier_purchase', { p_purchase_id: '00000000-0000-0000-0000-000000000000', p_items: [], p_tax_amount: 0, p_invoice_date: '2026-12-01', p_notes: null }],
         ]) {
           const res = await sb.rpc(fn[0], fn[1]);
-          assert.ok(res.error, `Anon unexpectedly succeeded calling ${fn[0]}`);
+          assert.ok(res.error && !res.error.message?.toLowerCase().includes('fetch failed'), `Unexpected result/network error calling ${fn[0]}: ${res.error?.message}`);
         }
         return 'privileged RPCs rejected anon caller';
       });

@@ -1,6 +1,10 @@
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
+import { loadLocalEnvIfPresent, validateSupabaseEnv, isPlaceholderCredential } from './scripts/ci-env.mjs';
+
+const args = new Set(process.argv.slice(2));
+const offlineOnly = args.has('--offline');
 
 const passedTests = [];
 const failedTests = [];
@@ -18,53 +22,83 @@ function assert(condition, testName, details = '') {
 async function runHardeningTests() {
   console.log('================================================================');
   console.log('SRI SS GAS AGENCY — PRODUCTION SECURITY & HARDENING VERIFICATION');
+  console.log(`MODE: ${offlineOnly ? 'OFFLINE CI UNIT/STATIC VERIFICATION' : 'FULL (OFFLINE + LIVE DB ANON RLS)'}`);
   console.log('================================================================\n');
 
   // --- 1. ENVIRONMENT & HOSTING VERIFICATION ---
   console.log('--- 1. HOSTING & ENVIRONMENT CONFIGURATION ---');
-  const envContent = fs.readFileSync(path.resolve('.env'), 'utf-8');
-  const envLines = Object.fromEntries(
-    envContent
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l && !l.startsWith('#'))
-      .map((l) => {
-        const idx = l.indexOf('=');
-        return [l.slice(0, idx).trim(), l.slice(idx + 1).trim()];
-      })
-  );
-
-  const supabaseUrl = envLines.VITE_SUPABASE_URL;
-  const supabaseAnonKey = envLines.VITE_SUPABASE_ANON_KEY;
-
+  const envLoad = loadLocalEnvIfPresent('.env');
+  const gitignore = fs.existsSync('.gitignore') ? fs.readFileSync(path.resolve('.gitignore'), 'utf8') : '';
   assert(
-    supabaseUrl && supabaseUrl.startsWith('https://'),
-    'Supabase URL configured in environment',
-    supabaseUrl.replace(/https:\/\/[^.]+\./, 'https://[PROJECT].')
-  );
-  assert(
-    supabaseAnonKey && supabaseAnonKey.length > 20,
-    'Supabase Anon Key configured in environment',
-    'Anon key length ' + supabaseAnonKey.length
+    gitignore.includes('.env') && gitignore.includes('.env.local'),
+    'Secret env files are protected in .gitignore',
+    envLoad.loadedFromFile ? 'Loaded local .env' : 'No local .env file (using process.env)'
   );
 
-  // Check no service-role key is in .env or frontend
-  const envFiles = ['.env', '.env.example'];
-  for (const f of envFiles) {
+  // Verify missing env validation produces clean error without throwing unhandled ENOENT
+  const savedUrl = process.env.VITE_SUPABASE_URL;
+  const savedKey = process.env.VITE_SUPABASE_ANON_KEY;
+  try {
+    delete process.env.VITE_SUPABASE_URL;
+    delete process.env.VITE_SUPABASE_ANON_KEY;
+    const missingCheck = validateSupabaseEnv({ required: false });
+    assert(
+      !missingCheck.valid && missingCheck.error.includes('VITE_SUPABASE_URL') && missingCheck.error.includes('VITE_SUPABASE_ANON_KEY'),
+      'Missing environment configuration fails validation cleanly with actionable non-secret message'
+    );
+  } finally {
+    if (savedUrl !== undefined) process.env.VITE_SUPABASE_URL = savedUrl;
+    if (savedKey !== undefined) process.env.VITE_SUPABASE_ANON_KEY = savedKey;
+  }
+
+  const hasLiveConfig =
+    !isPlaceholderCredential(process.env.VITE_SUPABASE_URL) &&
+    !isPlaceholderCredential(process.env.VITE_SUPABASE_ANON_KEY);
+
+  let validatedEnv = { valid: false, url: '', anonKey: '' };
+  if (!offlineOnly || hasLiveConfig) {
+    try {
+      validatedEnv = validateSupabaseEnv({ required: true });
+      assert(validatedEnv.valid, 'Supabase URL configured in environment', validatedEnv.maskedHost);
+      assert(
+        validatedEnv.anonKey.length > 20,
+        'Supabase Anon Key configured in environment',
+        `Anon key length ${validatedEnv.keyLength}`
+      );
+    } catch (err) {
+      assert(false, 'Supabase environment configuration check', err.message);
+    }
+  } else {
+    assert(
+      fs.existsSync(path.resolve('.env.example')),
+      'Sanitized .env.example template exists for CI and local setup',
+      'Offline mode: live credentials not required'
+    );
+  }
+
+  // Check no service-role key assignment is in .env (if present) or .env.example
+  for (const f of ['.env', '.env.example']) {
     if (fs.existsSync(f)) {
-      const content = fs.readFileSync(f, 'utf-8');
-      assert(!content.includes('service_role') && !content.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyZXNlcnZlZCI6InNlcnZpY2Vfcm9sZS'), `No service-role key in ${f}`);
+      const nonCommentContent = fs
+        .readFileSync(f, 'utf8')
+        .split(/\r?\n/)
+        .filter((l) => l.trim() && !l.trim().startsWith('#'))
+        .join('\n');
+      assert(
+        !nonCommentContent.includes('service_role') && !/sb_secret_[A-Za-z0-9_-]{12,}/.test(nonCommentContent),
+        `No service-role key or secret token in ${f}`
+      );
     }
   }
 
-  // Netlify _redirects verification
-  const publicRedirects = fs.readFileSync(path.resolve('public/_redirects'), 'utf-8').trim();
-  const distRedirects = fs.existsSync('dist/_redirects') ? fs.readFileSync(path.resolve('dist/_redirects'), 'utf-8').trim() : '';
+  // Netlify _redirects & netlify.toml verification
+  const publicRedirects = fs.readFileSync(path.resolve('public/_redirects'), 'utf8').trim();
+  const distRedirects = fs.existsSync('dist/_redirects') ? fs.readFileSync(path.resolve('dist/_redirects'), 'utf8').trim() : '';
   assert(publicRedirects.includes('/*') && publicRedirects.includes('/index.html') && publicRedirects.includes('200'), 'SPA rewrite rule in public/_redirects');
   assert(distRedirects.includes('/*') && distRedirects.includes('/index.html') && distRedirects.includes('200'), 'SPA rewrite rule preserved in dist/_redirects');
 
   // Authoritative production Netlify URL in supabase.ts
-  const supabaseSrc = fs.readFileSync(path.resolve('src/lib/supabase.ts'), 'utf-8');
+  const supabaseSrc = fs.readFileSync(path.resolve('src/lib/supabase.ts'), 'utf8');
   assert(
     supabaseSrc.includes('https://ssgasagency.netlify.app'),
     'Authoritative Netlify production URL in src/lib/supabase.ts',
@@ -77,9 +111,8 @@ async function runHardeningTests() {
 
   // --- 2. CUSTOMER PINCODE & PHONE VALIDATION ---
   console.log('\n--- 2. CUSTOMER DATA INTEGRITY & VALIDATION ---');
-  const customerModalSrc = fs.readFileSync(path.resolve('src/components/customers/CustomerFormModal.tsx'), 'utf-8');
-  
-  // Pincode default is empty string, not 641601
+  const customerModalSrc = fs.readFileSync(path.resolve('src/components/customers/CustomerFormModal.tsx'), 'utf8');
+
   assert(
     customerModalSrc.includes("const [pincode, setPincode] = useState('');"),
     'CustomerFormModal initializes pincode to empty string',
@@ -94,7 +127,6 @@ async function runHardeningTests() {
     'Hardcoded default 641601 removed completely from CustomerFormModal'
   );
 
-  // Indian mobile normalization & validation logic
   const normalizeIndianMobile = (raw) => {
     let cleaned = (raw || '').replace(/\D/g, '');
     if (cleaned.length === 12 && cleaned.startsWith('91')) cleaned = cleaned.slice(2);
@@ -114,9 +146,8 @@ async function runHardeningTests() {
 
   // --- 3. DOCUMENT MANAGEMENT CONSISTENCY ---
   console.log('\n--- 3. CUSTOMER DOCUMENT WORKFLOW CONSISTENCY ---');
-  const dbSrc = fs.readFileSync(path.resolve('src/lib/db.ts'), 'utf-8');
-  
-  // deleteCustomerDocument deletes DB record before Storage
+  const dbSrc = fs.readFileSync(path.resolve('src/lib/db.ts'), 'utf8');
+
   const delDocIdx = dbSrc.indexOf('export async function deleteCustomerDocument');
   const delDocBody = dbSrc.slice(delDocIdx, delDocIdx + 1200);
   const dbDelPos = delDocBody.indexOf("supabase.from('customer_documents').delete()");
@@ -135,98 +166,50 @@ async function runHardeningTests() {
     'deletePurchase calls atomic PostgreSQL RPC remove_customer_purchase'
   );
 
-  // --- 5. LIVE SUPABASE DATABASE AUTHORIZATION TESTS ---
-  console.log('\n--- 5. LIVE SUPABASE DATABASE AUTHORIZATION TESTS (ANON ROLE) ---');
-  const anonSupabase = createClient(supabaseUrl, supabaseAnonKey);
-
-  // Test 1: merge_customers cannot be called anonymously
-  try {
-    const { data, error } = await anonSupabase.rpc('merge_customers', {
-      p_primary_id: '00000000-0000-0000-0000-000000000001',
-      p_duplicate_id: '00000000-0000-0000-0000-000000000002',
+  // --- 5. LIVE SUPABASE DATABASE AUTHORIZATION TESTS (NON-OFFLINE ONLY) ---
+  if (offlineOnly) {
+    console.log('\n--- 5. DATABASE AUTHORIZATION CHECKS (SEPARATED IN OFFLINE MODE) ---');
+    console.log('INFO: Database authorization tests separated into test_db_integration_v2.mjs (--offline active).');
+  } else if (validatedEnv.valid) {
+    console.log('\n--- 5. LIVE SUPABASE DATABASE AUTHORIZATION TESTS (ANON ROLE) ---');
+    const anonSupabase = createClient(validatedEnv.url, validatedEnv.anonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
     });
+
+    const rpcCases = [
+      ['merge_customers', { p_primary_id: '00000000-0000-0000-0000-000000000001', p_duplicate_id: '00000000-0000-0000-0000-000000000002' }],
+      ['cancel_supplier_purchase', { p_purchase_id: '00000000-0000-0000-0000-000000000001', p_reason: 'test' }],
+      ['delete_supplier_purchase', { p_purchase_id: '00000000-0000-0000-0000-000000000001' }],
+      ['update_inventory_opening_balances', { p_updates: [{ cylinder_type_id: '00000000-0000-0000-0000-000000000001', opening_full_quantity: 10 }] }],
+      ['remove_customer_purchase', { p_purchase_id: '00000000-0000-0000-0000-000000000001' }],
+    ];
+
+    for (const [fnName, params] of rpcCases) {
+      const { error } = await anonSupabase.rpc(fnName, params);
+      const isNetworkFailure = Boolean(error?.message && error.message.toLowerCase().includes('fetch failed'));
+      assert(
+        error !== null && !isNetworkFailure,
+        `Anonymous call to ${fnName} is rejected by database`,
+        error?.message || 'Unexpected success'
+      );
+    }
+
+    console.log('\n--- 6. RLS CHECK ON CYLINDER TYPES ---');
+    const { data: anonCyls, error: anonCylErr } = await anonSupabase.from('cylinder_types').select('*');
+    const isNetworkErr = Boolean(anonCylErr?.message && anonCylErr.message.toLowerCase().includes('fetch failed'));
     assert(
-      error !== null,
-      'Anonymous call to merge_customers is rejected',
-      error?.message || 'Access denied'
+      !isNetworkErr && (anonCyls === null || anonCyls.length === 0),
+      'Anonymous user cannot access cylinder_types due to active RLS policy',
+      isNetworkErr ? anonCylErr.message : `Returned ${anonCyls?.length || 0} rows`
     );
-  } catch (err) {
-    assert(true, 'Anonymous call to merge_customers raised exception as expected');
   }
 
-  // Test 2: cancel_supplier_purchase cannot be called anonymously
-  try {
-    const { data, error } = await anonSupabase.rpc('cancel_supplier_purchase', {
-      p_purchase_id: '00000000-0000-0000-0000-000000000001',
-      p_reason: 'test',
-    });
-    assert(
-      error !== null,
-      'Anonymous call to cancel_supplier_purchase is rejected',
-      error?.message || 'Access denied'
-    );
-  } catch (err) {
-    assert(true, 'Anonymous call to cancel_supplier_purchase raised exception as expected');
-  }
-
-  // Test 3: delete_supplier_purchase cannot be called anonymously
-  try {
-    const { data, error } = await anonSupabase.rpc('delete_supplier_purchase', {
-      p_purchase_id: '00000000-0000-0000-0000-000000000001',
-    });
-    assert(
-      error !== null,
-      'Anonymous call to delete_supplier_purchase is rejected',
-      error?.message || 'Access denied'
-    );
-  } catch (err) {
-    assert(true, 'Anonymous call to delete_supplier_purchase raised exception as expected');
-  }
-
-  // Test 4: update_inventory_opening_balances cannot be called anonymously
-  try {
-    const { data, error } = await anonSupabase.rpc('update_inventory_opening_balances', {
-      p_updates: [{ cylinder_type_id: '00000000-0000-0000-0000-000000000001', opening_full_quantity: 10 }],
-    });
-    assert(
-      error !== null,
-      'Anonymous call to update_inventory_opening_balances is rejected',
-      error?.message || 'Access denied'
-    );
-  } catch (err) {
-    assert(true, 'Anonymous call to update_inventory_opening_balances raised exception as expected');
-  }
-
-  // Test 5: remove_customer_purchase cannot be called anonymously
-  try {
-    const { data, error } = await anonSupabase.rpc('remove_customer_purchase', {
-      p_purchase_id: '00000000-0000-0000-0000-000000000001',
-    });
-    assert(
-      error !== null,
-      'Anonymous call to remove_customer_purchase is rejected',
-      error?.message || 'Access denied'
-    );
-  } catch (err) {
-    assert(true, 'Anonymous call to remove_customer_purchase raised exception as expected');
-  }
-
-  // --- 6. RLS & 33KG COMMERCIAL CYLINDER SUPPORT ---
-  console.log('\n--- 6. RLS & 33KG COMMERCIAL CYLINDER SUPPORT ---');
-  // Anonymous user cannot read private cylinder_types due to RLS
-  const { data: anonCyls, error: anonCylErr } = await anonSupabase.from('cylinder_types').select('*');
+  console.log('\n--- 7. 33KG COMMERCIAL CYLINDER MIGRATION CHECK ---');
+  const migrationSrc = fs.readFileSync(path.resolve('supabase/migrations/20261015000000_production_security_and_performance_hardening.sql'), 'utf8');
   assert(
-    anonCyls === null || anonCyls.length === 0,
-    'Anonymous user cannot access cylinder_types due to active RLS policy',
-    `Returned ${anonCyls?.length || 0} rows`
-  );
-
-  // Verify 33KG configuration in local types and migrations
-  const migrationSrc = fs.readFileSync(path.resolve('supabase/migrations/20261015000000_production_security_and_performance_hardening.sql'), 'utf-8');
-  assert(
-    migrationSrc.includes("cylinder_types (name, weight_kg, default_price") &&
-    migrationSrc.includes("default_price_33kg") &&
-    migrationSrc.includes("default_buying_price_33kg"),
+    migrationSrc.includes('cylinder_types (name, weight_kg, default_price') &&
+      migrationSrc.includes('default_price_33kg') &&
+      migrationSrc.includes('default_buying_price_33kg'),
     '33KG commercial cylinder pricing and type migration included in SQL hardening migration',
     '33kg selling price ₹4850, buying price ₹4500, deposit ₹4000'
   );

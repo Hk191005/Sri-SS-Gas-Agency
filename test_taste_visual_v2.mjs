@@ -133,8 +133,19 @@ const previewServer = await preview({ preview: { port: 4174, strictPort: true, h
 const baseUrl = 'http://127.0.0.1:4174';
 const browser = await chromium.launch({ headless: true });
 
+const compiledSupabaseRefs = new Set(['fvhrydfquqkyyrbahzxh', 'ci-visual-fixture', 'placeholder']);
+if (fs.existsSync('dist/assets')) {
+  for (const f of fs.readdirSync('dist/assets')) {
+    if (!f.endsWith('.js')) continue;
+    const js = fs.readFileSync(path.join('dist/assets', f), 'utf8');
+    for (const m of js.matchAll(/https:\/\/([a-z0-9-]+)\.supabase\.co/gi)) {
+      compiledSupabaseRefs.add(m[1].toLowerCase());
+    }
+  }
+}
+
 async function installMockNetwork(context) {
-  await context.addInitScript((user) => {
+  await context.addInitScript(({ user, refs }) => {
     const nowSec = Math.floor(Date.now() / 1000);
     const fakeHeader = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=/g, '');
     const fakePayload = btoa(JSON.stringify({ sub: user.id, email: user.email, role: 'authenticated', exp: nowSec + 7200 })).replace(/=/g, '');
@@ -146,8 +157,10 @@ async function installMockNetwork(context) {
       refresh_token: 'mock-refresh-token',
       user,
     };
-    window.localStorage.setItem('sb-fvhrydfquqkyyrbahzxh-auth-token', JSON.stringify(session));
-  }, MOCK_USER);
+    for (const ref of refs) {
+      window.localStorage.setItem(`sb-${ref}-auth-token`, JSON.stringify(session));
+    }
+  }, { user: MOCK_USER, refs: [...compiledSupabaseRefs] });
 
   await context.route('https://*.supabase.co/**', async (route) => {
     const reqUrl = new URL(route.request().url());

@@ -9,9 +9,14 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-test-audit:
+  quality-and-offline-tests:
+    name: Build, Static Checks & Offline Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -23,8 +28,11 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install dependencies
+      - name: Install dependencies cleanly
         run: npm ci
+
+      - name: Verify case-exact import paths for Linux
+        run: node scripts/check-case-paths.mjs
 
       - name: TypeScript typecheck
         run: npx tsc --noEmit
@@ -32,27 +40,143 @@ jobs:
       - name: Lint codebase
         run: npm run lint
 
-      - name: Production Vite build
+      - name: Production Vite build (non-secret CI build config)
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://placeholder.supabase.co' }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || 'sb_publishable_ci_placeholder' }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://placeholder.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || 'sb_publishable_ci_placeholder' }}
         run: npm run build
 
-      - name: Secret & safety pattern scan
+      - name: Verify zero secret files or sourcemaps in repo and dist
         run: |
-          if grep -rn "service_role\|BEGIN RSA PRIVATE KEY\|BEGIN PRIVATE KEY" src/ dist/ netlify.toml; then
+          if [ -f .env ] || [ -f .env.local ]; then
+            echo "Forbidden .env file tracked or present in CI workspace"
+            exit 1
+          fi
+          if find dist/assets -name "*.map" | grep -q .; then
+            echo "Forbidden .map sourcemaps generated in dist/assets"
+            exit 1
+          fi
+          if grep -rnE "sb_secret_[A-Za-z0-9_-]{12,}|\"role\"\s*:\s*\"service_role\"|BEGIN ([A-Z ]+ )?PRIVATE KEY" src/ dist/ netlify.toml .env.example; then
             echo "Forbidden secret material detected"
             exit 1
           fi
 
-      - name: Run V2 unit, financial & security tests
+      - name: Run offline unit, financial, PDF & security tests
         run: |
-          node test_hardening_verification.mjs
+          node test_hardening_verification.mjs --offline
           node test_bulk_customer_proof_export.mjs
-          node test_v2_verification.mjs
+          node test_v2_verification.mjs --offline
+          node test_reconciliation_v2.mjs
 
-      - name: Production dependency vulnerability gate
+      - name: Upload built dist bundle for UI tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-bundle
+          path: dist/
+          retention-days: 3
+
+  playwright-ui-and-e2e:
+    name: Playwright Responsive & UI Security Tests
+    runs-on: ubuntu-latest
+    needs: quality-and-offline-tests
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: Download built dist bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-bundle
+          path: dist/
+
+      - name: Install Playwright Chromium browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright unauthenticated route & responsive checks
+        run: node test_playwright_v2.mjs
+
+      - name: Build network-isolated bundle for authenticated UI visual checks
+        env:
+          VITE_SUPABASE_URL: https://ci-visual-fixture.supabase.co
+          VITE_SUPABASE_ANON_KEY: sb_publishable_ci_visual_fixture_key_00000
+        run: npm run build
+
+      - name: Run Playwright 8-viewport Taste Skill UI visual checks
+        run: node test_taste_visual_v2.mjs
+
+  dependency-and-secret-security:
+    name: Independent Dependency Audit & Git Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: Production dependency vulnerability audit (zero tolerated)
         run: npm audit --omit=dev
 
       - name: Full workspace dependency audit (high/critical gate)
         run: npm audit --audit-level=high
+
+      - name: Scan full git history for secrets
+        run: node scripts/scan-git-secrets.mjs
+
+  staging-database-integration:
+    name: Isolated Staging Database Integration Gate
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+      STAGING_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+      STAGING_TEST_ADMIN_EMAIL: ${{ secrets.STAGING_TEST_ADMIN_EMAIL }}
+      STAGING_TEST_ADMIN_PASSWORD: ${{ secrets.STAGING_TEST_ADMIN_PASSWORD }}
+      STAGING_TEST_USER_EMAIL: ${{ secrets.STAGING_TEST_USER_EMAIL }}
+      STAGING_TEST_USER_PASSWORD: ${{ secrets.STAGING_TEST_USER_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Report BLOCKED status when isolated staging credentials are absent
+        if: env.STAGING_SUPABASE_URL == '' || env.STAGING_SUPABASE_ANON_KEY == ''
+        run: |
+          echo "DATABASE INTEGRATION STATUS: BLOCKED"
+          echo "Configure GitHub Secrets STAGING_SUPABASE_URL and STAGING_SUPABASE_ANON_KEY on an isolated staging Supabase project."
+          {
+            echo "### Staging Database Integration: BLOCKED"
+            echo "- Missing GitHub Actions secrets: \`STAGING_SUPABASE_URL\`, \`STAGING_SUPABASE_ANON_KEY\`"
+            echo "- Production credentials are intentionally never used in CI write/integration tests."
+            echo "- Release remains \`READY FOR STAGING\` until staging DB integration passes."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install dependencies cleanly for staging DB tests
+        if: env.STAGING_SUPABASE_URL != '' && env.STAGING_SUPABASE_ANON_KEY != ''
+        run: npm ci
+
+      - name: Run isolated staging DB integration suite
+        if: env.STAGING_SUPABASE_URL != '' && env.STAGING_SUPABASE_ANON_KEY != ''
+        run: node test_db_integration_v2.mjs

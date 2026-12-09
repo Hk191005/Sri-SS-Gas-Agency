@@ -31,9 +31,11 @@ export const isSupabaseConfigured = (): boolean => {
     supabaseUrl.trim().length > 0 &&
     !supabaseUrl.includes('your-supabase-project') &&
     !supabaseUrl.includes('your-project-id') &&
+    !supabaseUrl.includes('placeholder.supabase.co') &&
     typeof supabaseAnonKey === 'string' &&
     supabaseAnonKey.trim().length > 0 &&
-    !supabaseAnonKey.includes('your-anon-key')
+    !supabaseAnonKey.includes('your-anon-key') &&
+    !supabaseAnonKey.includes('placeholder')
   );
 };
 
