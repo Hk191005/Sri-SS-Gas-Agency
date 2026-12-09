@@ -34,12 +34,17 @@ jobs:
       - name: Install dependencies cleanly
         run: npm ci
 
-      - name: Case-path, TypeScript, lint & git secret scan
+      - name: Case-path, TypeScript, lint, CSP sink & dual git secret scan
         run: |
           node scripts/check-case-paths.mjs
           npx tsc --noEmit
           npm run lint
+          if grep -rnE "new Function\s*\(|\beval\s*\(" src/; then
+            echo "Forbidden eval / new Function CSP sink detected in src/"
+            exit 1
+          fi
           node scripts/scan-git-secrets.mjs
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest git /repo --redact
 
       - name: Production dependency & workspace high/critical vulnerability gate
         run: |

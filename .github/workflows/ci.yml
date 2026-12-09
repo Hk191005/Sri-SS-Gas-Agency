@@ -45,7 +45,7 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || 'sb_publishable_ci_placeholder' }}
         run: npm run build
 
-      - name: Verify zero secret files or sourcemaps in repo and dist
+      - name: Verify zero secret files, sourcemaps, or eval/Function CSP sinks in repo and dist
         run: |
           if [ -f .env ] || [ -f .env.local ]; then
             echo "Forbidden .env file tracked or present in CI workspace"
@@ -57,6 +57,10 @@ jobs:
           fi
           if grep -rnE "sb_secret_[A-Za-z0-9_-]{12,}|\"role\"\s*:\s*\"service_role\"|BEGIN ([A-Z ]+ )?PRIVATE KEY" src/ dist/ netlify.toml .env.example; then
             echo "Forbidden secret material detected"
+            exit 1
+          fi
+          if grep -rnE "new Function\s*\(|\beval\s*\(" src/; then
+            echo "Forbidden eval / new Function CSP sink detected in src/"
             exit 1
           fi
 
@@ -136,5 +140,7 @@ jobs:
       - name: Full workspace dependency audit (high/critical gate)
         run: npm audit --audit-level=high
 
-      - name: Scan full git history for secrets
-        run: node scripts/scan-git-secrets.mjs
+      - name: Scan full git history for secrets (custom + Gitleaks)
+        run: |
+          node scripts/scan-git-secrets.mjs
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest git /repo --redact

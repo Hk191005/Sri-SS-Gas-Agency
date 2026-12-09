@@ -72,6 +72,7 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['assets/sri-ss-gas-agency-logo.png'],
       workbox: {
+        cleanupOutdatedCaches: true,
         navigateFallbackDenylist: [/^\/api\//, /^\/rest\//, /^\/auth\//, /^\/storage\//, /^\/functions\//],
         runtimeCaching: [
           {

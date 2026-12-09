@@ -73,6 +73,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           localStorage.removeItem(key);
         }
       });
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.clear();
+      }
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        window.caches
+          .keys()
+          .then((names) =>
+            Promise.all(
+              names
+                .filter((name) => !name.startsWith('workbox-precache'))
+                .map((name) => window.caches.delete(name))
+            )
+          )
+          .catch(() => {});
+      }
     } catch (e) {
       // Non-blocking
     }
