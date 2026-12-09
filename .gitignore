@@ -19,6 +19,7 @@ dist-ssr
 
 # Scratch and test verification scripts
 scratch/
+supabase/.temp/
 test_production_verification.mjs
 test-results/
 playwright-report/

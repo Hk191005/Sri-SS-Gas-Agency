@@ -22,7 +22,7 @@ export const Login: React.FC = () => {
 
   useModalEscape(showForgotModal, () => setShowForgotModal(false));
 
-  const { login, resetPassword } = useAuth();
+  const { login, resetPassword, isSupabaseActive } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -96,6 +96,14 @@ export const Login: React.FC = () => {
               Tiruppur District, Tamil Nadu
             </p>
           </div>
+
+          {/* Configuration Lock Notice (Prevents placeholder builds from acting as live prod) */}
+          {!isSupabaseActive && (
+            <div role="alert" className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-300 rounded-xl text-xs font-bold flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <span>Backend Configuration Required: Sign-in is locked until valid production Supabase environment variables are configured.</span>
+            </div>
+          )}
 
           {/* Error notification */}
           {error && (
@@ -174,7 +182,7 @@ export const Login: React.FC = () => {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !isSupabaseActive}
               className="w-full py-3 bg-[#E31B23] hover:bg-[#C9151C] active:bg-[#A90F16] text-white text-xs font-black rounded-[12px] shadow-[0_6px_18px_rgba(227,27,35,0.14)] transition-all active:scale-98 disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {loading ? (

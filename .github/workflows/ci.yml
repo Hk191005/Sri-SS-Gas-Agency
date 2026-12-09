@@ -3,7 +3,6 @@ name: CI Quality & Security Gate
 on:
   push:
     branches:
-      - main
       - 'feature/**'
       - 'repair/**'
   pull_request:
@@ -40,7 +39,7 @@ jobs:
       - name: Lint codebase
         run: npm run lint
 
-      - name: Production Vite build (non-secret CI build config)
+      - name: Production Vite build (non-secret CI offline verification build)
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://placeholder.supabase.co' }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || 'sb_publishable_ci_placeholder' }}
@@ -139,44 +138,3 @@ jobs:
 
       - name: Scan full git history for secrets
         run: node scripts/scan-git-secrets.mjs
-
-  staging-database-integration:
-    name: Isolated Staging Database Integration Gate
-    runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    env:
-      STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
-      STAGING_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
-      STAGING_TEST_ADMIN_EMAIL: ${{ secrets.STAGING_TEST_ADMIN_EMAIL }}
-      STAGING_TEST_ADMIN_PASSWORD: ${{ secrets.STAGING_TEST_ADMIN_PASSWORD }}
-      STAGING_TEST_USER_EMAIL: ${{ secrets.STAGING_TEST_USER_EMAIL }}
-      STAGING_TEST_USER_PASSWORD: ${{ secrets.STAGING_TEST_USER_PASSWORD }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Report BLOCKED status when isolated staging credentials are absent
-        if: env.STAGING_SUPABASE_URL == '' || env.STAGING_SUPABASE_ANON_KEY == ''
-        run: |
-          echo "DATABASE INTEGRATION STATUS: BLOCKED"
-          echo "Configure GitHub Secrets STAGING_SUPABASE_URL and STAGING_SUPABASE_ANON_KEY on an isolated staging Supabase project."
-          {
-            echo "### Staging Database Integration: BLOCKED"
-            echo "- Missing GitHub Actions secrets: \`STAGING_SUPABASE_URL\`, \`STAGING_SUPABASE_ANON_KEY\`"
-            echo "- Production credentials are intentionally never used in CI write/integration tests."
-            echo "- Release remains \`READY FOR STAGING\` until staging DB integration passes."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Install dependencies cleanly for staging DB tests
-        if: env.STAGING_SUPABASE_URL != '' && env.STAGING_SUPABASE_ANON_KEY != ''
-        run: npm ci
-
-      - name: Run isolated staging DB integration suite
-        if: env.STAGING_SUPABASE_URL != '' && env.STAGING_SUPABASE_ANON_KEY != ''
-        run: node test_db_integration_v2.mjs

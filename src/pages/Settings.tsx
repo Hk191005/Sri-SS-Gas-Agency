@@ -306,9 +306,10 @@ export const Settings: React.FC = () => {
       showError('Please enter a new password.');
       return;
     }
-    if (newPassword.length < 6) {
-      setPasswordError('New password must be at least 6 characters long.');
-      showError('New password must be at least 6 characters long.');
+    if (newPassword.length < 10 || !/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      const msg = 'Password must be at least 10 characters and include uppercase, lowercase, and a number.';
+      setPasswordError(msg);
+      showError(msg);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -1047,7 +1048,7 @@ export const Settings: React.FC = () => {
                   required
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Min. 6 characters"
+                  placeholder="Min. 10 chars (upper, lower & number)"
                   className="w-full pl-10 pr-11 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black text-[#111111] dark:text-white focus:outline-none focus:border-[#E31B23] focus:ring-2 focus:ring-[#E31B23]/10"
                 />
                 <button

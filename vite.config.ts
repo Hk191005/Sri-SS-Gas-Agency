@@ -1,6 +1,49 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+
+function enforceProductionSupabaseConfig(): Plugin {
+  return {
+    name: 'enforce-production-supabase-config',
+    configResolved(config) {
+      if (config.command !== 'build') return;
+      const isStrictProduction =
+        process.env.CONTEXT === 'production' ||
+        process.env.PRODUCTION_BUILD_STRICT === 'true';
+
+      if (!isStrictProduction) return;
+
+      const url = (process.env.VITE_SUPABASE_URL || '').trim();
+      const key = (process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+      const lowerUrl = url.toLowerCase();
+      const lowerKey = key.toLowerCase();
+
+      if (
+        !url ||
+        !url.startsWith('https://') ||
+        lowerUrl.includes('placeholder') ||
+        lowerUrl.includes('your-project') ||
+        lowerUrl.includes('your-supabase-project')
+      ) {
+        throw new Error(
+          '[SECURITY GATE] Refusing strict production build with missing, HTTP, or placeholder VITE_SUPABASE_URL.'
+        );
+      }
+
+      if (
+        !key ||
+        key.length < 20 ||
+        lowerKey.includes('placeholder') ||
+        lowerKey.includes('your-anon-key') ||
+        /service_role|sb_secret_/i.test(key)
+      ) {
+        throw new Error(
+          '[SECURITY GATE] Refusing strict production build with missing, placeholder, or private VITE_SUPABASE_ANON_KEY.'
+        );
+      }
+    },
+  };
+}
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -23,10 +66,24 @@ export default defineConfig({
     },
   },
   plugins: [
+    enforceProductionSupabaseConfig(),
     react(),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['assets/sri-ss-gas-agency-logo.png'],
+      workbox: {
+        navigateFallbackDenylist: [/^\/api\//, /^\/rest\//, /^\/auth\//, /^\/storage\//, /^\/functions\//],
+        runtimeCaching: [
+          {
+            urlPattern: /^https:\/\/.*\.supabase\.co\/.*/i,
+            handler: 'NetworkOnly',
+          },
+          {
+            urlPattern: /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/(?:rest|auth|storage|functions)\/.*/i,
+            handler: 'NetworkOnly',
+          },
+        ],
+      },
       manifest: {
         name: 'SRI SS GAS AGENCY',
         short_name: 'SRI SS GAS',

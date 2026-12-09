@@ -72,8 +72,12 @@ export function validateSupabaseEnv({ preferStaging = false, required = true } =
     return { valid: false, missing, url: '', anonKey: '', error: message };
   }
 
-  if (!url.startsWith('https://')) {
-    const err = `${urlVar} must be a valid https:// URL.`;
+  const isLocalStagingUrl =
+    preferStaging &&
+    (url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:'));
+
+  if (!url.startsWith('https://') && !isLocalStagingUrl) {
+    const err = `${urlVar} must be a valid https:// URL${preferStaging ? ' (or local http://127.0.0.1 / http://localhost staging endpoint)' : ''}.`;
     if (required) throw new Error(err);
     return { valid: false, missing: [], url: '', anonKey: '', error: err };
   }

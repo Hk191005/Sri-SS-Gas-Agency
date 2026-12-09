@@ -88,6 +88,19 @@ ALTER TABLE public.cylinder_movements
   ADD COLUMN IF NOT EXISTS cylinder_type_id uuid REFERENCES public.cylinder_types(id),
   ADD COLUMN IF NOT EXISTS quantity integer NOT NULL DEFAULT 1;
 
+-- ==============================================================================
+-- 2. EXTEND PURCHASES (SALES) & SUPPLIER TABLES (PHASES 4, 5, 6)
+-- ==============================================================================
+
+ALTER TABLE public.purchases
+  ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'cancelled', 'returned')),
+  ADD COLUMN IF NOT EXISTS discount_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+  ADD COLUMN IF NOT EXISTS return_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (return_amount >= 0),
+  ADD COLUMN IF NOT EXISTS tax_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
+  ADD COLUMN IF NOT EXISTS idempotency_key text UNIQUE,
+  ADD COLUMN IF NOT EXISTS cancelled_at timestamptz,
+  ADD COLUMN IF NOT EXISTS cancel_reason text;
+
 -- Idempotent historical backfill of verified existing transactions into inventory_ledger
 INSERT INTO public.inventory_ledger (
   transaction_ref, cylinder_type_id, source_module, source_id, movement_type,
@@ -113,6 +126,12 @@ SELECT
 FROM public.supplier_purchase_items spi
 JOIN public.supplier_purchases sp ON sp.id = spi.supplier_purchase_id
 WHERE sp.status = 'confirmed'
+  AND NOT EXISTS (
+    SELECT 1 FROM public.inventory_ledger il
+    WHERE il.source_module = 'supplier_purchase'
+      AND il.source_id = sp.id
+      AND il.cylinder_type_id = spi.cylinder_type_id
+  )
 ON CONFLICT (idempotency_key) DO NOTHING;
 
 INSERT INTO public.inventory_ledger (
@@ -138,6 +157,13 @@ SELECT
   COALESCE(p.created_at, now())
 FROM public.purchase_items pi
 JOIN public.purchases p ON p.id = pi.purchase_id
+WHERE p.status <> 'cancelled'
+  AND NOT EXISTS (
+    SELECT 1 FROM public.inventory_ledger il
+    WHERE il.source_module = 'customer_sale'
+      AND il.source_id = p.id
+      AND il.cylinder_type_id = pi.cylinder_type_id
+  )
 ON CONFLICT (idempotency_key) DO NOTHING;
 
 -- Backfill legacy cylinder_movements where notes match cylinder size
@@ -183,6 +209,14 @@ SELECT
   cm.movement_date
 FROM public.cylinder_movements cm
 WHERE cm.movement_type = 'returned'
+  AND NOT EXISTS (
+    SELECT 1 FROM public.inventory_ledger il
+    WHERE il.source_module = 'customer_return'
+      AND (
+        il.source_id = cm.id
+        OR (cm.reference_id IS NOT NULL AND il.source_id = cm.reference_id)
+      )
+  )
   AND COALESCE(
     cm.cylinder_type_id,
     (
@@ -195,19 +229,6 @@ WHERE cm.movement_type = 'returned'
     )
   ) IS NOT NULL
 ON CONFLICT (idempotency_key) DO NOTHING;
-
--- ==============================================================================
--- 2. EXTEND PURCHASES (SALES) & SUPPLIER TABLES (PHASES 4, 5, 6)
--- ==============================================================================
-
-ALTER TABLE public.purchases
-  ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'cancelled', 'returned')),
-  ADD COLUMN IF NOT EXISTS discount_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
-  ADD COLUMN IF NOT EXISTS return_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (return_amount >= 0),
-  ADD COLUMN IF NOT EXISTS tax_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
-  ADD COLUMN IF NOT EXISTS idempotency_key text UNIQUE,
-  ADD COLUMN IF NOT EXISTS cancelled_at timestamptz,
-  ADD COLUMN IF NOT EXISTS cancel_reason text;
 
 ALTER TABLE public.supplier_purchases
   ADD COLUMN IF NOT EXISTS discount_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
@@ -833,6 +854,7 @@ BEGIN
     END IF;
 
     IF v_empty_ret > 0 THEN
+      PERFORM pg_advisory_xact_lock(hashtext(v_type_id::text));
       SELECT COALESCE(iob.opening_empty_quantity, 0) + COALESCE(SUM(il.empty_qty_delta), 0)
       INTO v_available_empty
       FROM public.cylinder_types ct
@@ -1052,6 +1074,7 @@ BEGIN
   END IF;
 
   IF p_return_qty > 0 THEN
+    PERFORM pg_advisory_xact_lock(hashtext(v_dep.cylinder_type_id::text));
     SELECT COALESCE(iob.opening_empty_quantity, 0) + COALESCE(SUM(il.empty_qty_delta), 0)
     INTO v_available_empty
     FROM public.cylinder_types ct
@@ -1381,6 +1404,7 @@ BEGIN
       RAISE EXCEPTION 'Invalid cylinder type ID.';
     END IF;
 
+    PERFORM pg_advisory_xact_lock(hashtext(v_type_id::text));
     IF NOT COALESCE(p_allow_negative_stock, false) THEN
       SELECT COALESCE(iob.opening_full_quantity, 0) + COALESCE(SUM(il.full_qty_delta), 0)
       INTO v_avail_full

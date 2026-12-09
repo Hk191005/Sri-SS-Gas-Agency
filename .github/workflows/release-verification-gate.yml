@@ -1,0 +1,99 @@
+name: Mandatory Release Verification Gate
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  release:
+    types:
+      - published
+      - prereleased
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-and-security-checks:
+    name: Strict Production Build, Security & Offline Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: Case-path, TypeScript, lint & git secret scan
+        run: |
+          node scripts/check-case-paths.mjs
+          npx tsc --noEmit
+          npm run lint
+          node scripts/scan-git-secrets.mjs
+
+      - name: Production dependency & workspace high/critical vulnerability gate
+        run: |
+          npm audit --omit=dev
+          npm audit --audit-level=high
+
+      - name: Strict Production Vite build (rejects placeholder/missing config)
+        env:
+          PRODUCTION_BUILD_STRICT: 'true'
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: npm run build
+
+      - name: Run offline unit, financial & PDF checks
+        run: |
+          node test_hardening_verification.mjs --offline
+          node test_bulk_customer_proof_export.mjs
+          node test_v2_verification.mjs --offline
+          node test_reconciliation_v2.mjs
+
+      - name: Run Playwright route & Taste Skill visual checks
+        env:
+          VITE_SUPABASE_URL: https://ci-visual-fixture.supabase.co
+          VITE_SUPABASE_ANON_KEY: sb_publishable_ci_visual_fixture_key_00000
+        run: |
+          npx playwright install --with-deps chromium
+          node test_playwright_v2.mjs
+          npm run build
+          node test_taste_visual_v2.mjs
+
+  mandatory-staging-verification-gate:
+    name: Mandatory Authenticated Staging DB Verification
+    runs-on: ubuntu-latest
+    needs: offline-and-security-checks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+      STAGING_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+      STAGING_TEST_ADMIN_EMAIL: ${{ secrets.STAGING_TEST_ADMIN_EMAIL }}
+      STAGING_TEST_ADMIN_PASSWORD: ${{ secrets.STAGING_TEST_ADMIN_PASSWORD }}
+      STAGING_TEST_USER_EMAIL: ${{ secrets.STAGING_TEST_USER_EMAIL }}
+      STAGING_TEST_USER_PASSWORD: ${{ secrets.STAGING_TEST_USER_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: Execute mandatory authenticated staging DB test suite (fails if unconfigured or skipped)
+        run: node test_db_integration_v2.mjs --require-full-auth
