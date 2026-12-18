@@ -593,7 +593,7 @@ if (adminEmail && adminPassword) {
       return 'Carry-forward 40F/60E -> Dec 20 return -> 40E & ₹16,000 remaining deposit verified';
     });
 
-    // 3I. Inventory Adjustment, Concurrent Competing Sales & Sale Cancellation Reversal
+    // 3I. Concurrent stock guard, inventory adjustment & atomic sale cancellation reversal
     await check('Concurrent stock guard, inventory adjustment & atomic sale cancellation reversal', async () => {
       // Currently Dec full stock = 40. Launch two concurrent sales of 25 cylinders each (only 1 can succeed!).
       const [cSale1, cSale2] = await Promise.all([
@@ -618,7 +618,7 @@ if (adminEmail && adminPassword) {
       assert.equal(rejections.length, 1, 'Concurrent second sale should fail insufficient stock');
       secondSaleId = successes[0].data.purchase_id;
 
-      // Mark 2 damaged cylinders & repair 1
+      // Mark 2 damaged cylinders
       const adj1 = await adminClient.rpc('record_inventory_adjustment_v2', {
         p_cylinder_type_id: testCylTypeId,
         p_stock_bucket: 'damaged',
@@ -643,6 +643,52 @@ if (adminEmail && adminPassword) {
       assert.equal(finalRow.closing_full, 40, 'Full stock did not restore to 40 after sale cancellation');
       assert.equal(finalRow.closing_damaged, 2, 'Damaged count expected 2');
       return 'Concurrent locking (1 pass / 1 oversell blocked), damaged adj (+2) & cancellation stock reversal verified';
+    });
+
+    // 3I-b. Physical Cutover Reconciliation (preserving history & carry-forward, zero duplicate adjustments)
+    await check('Physical cutover reconciliation repairs skewed stock, prevents duplicates & carries forward cleanly', async () => {
+      const cutoverDate = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const cutRes = await adminClient.rpc('reconcile_inventory_cutover_v2', {
+        p_cutover_date: cutoverDate,
+        p_balances: [
+          {
+            cylinder_type_id: testCylTypeId,
+            physical_full: 45,
+            physical_empty: 42,
+            physical_damaged: 1,
+          },
+        ],
+        p_reason: `Verified physical stock count ${testRunId}`,
+        p_idempotency_key: `CUT_KEY_${testRunId}`,
+      });
+      assert.ok(!cutRes.error && cutRes.data?.success, `reconcile_inventory_cutover_v2 failed: ${cutRes.error?.message}`);
+      assert.equal(cutRes.data.applied_count, 1);
+
+      const dupCut = await adminClient.rpc('reconcile_inventory_cutover_v2', {
+        p_cutover_date: cutoverDate,
+        p_balances: [{ cylinder_type_id: testCylTypeId, physical_full: 45, physical_empty: 42, physical_damaged: 1 }],
+        p_reason: `Duplicate cutover check ${testRunId}`,
+        p_idempotency_key: `CUT_KEY_DUP_${testRunId}`,
+      });
+      assert.ok(!dupCut.error && dupCut.data.applied_count === 0 && dupCut.data.deduplicated_count === 1, 'Duplicate cutover was not prevented');
+
+      const afterCut = await adminClient.rpc('get_monthly_inventory_report', {
+        p_start_date: `${cutoverDate.slice(0, 7)}-01`,
+        p_end_date: '2026-12-31',
+      });
+      const janNext = await adminClient.rpc('get_monthly_inventory_report', {
+        p_start_date: '2027-01-01',
+        p_end_date: '2027-01-31',
+      });
+      const row = afterCut.data.items.find((r) => r.cylinder_type_id === testCylTypeId);
+      const janRow = janNext.data.items.find((r) => r.cylinder_type_id === testCylTypeId);
+      assert.equal(row.closing_full, 45);
+      assert.equal(row.closing_empty, 42);
+      assert.equal(row.closing_damaged, 1);
+      assert.equal(janRow.opening_full, 45);
+      assert.equal(janRow.opening_empty, 42);
+      assert.equal(janRow.opening_damaged, 1);
+      return `Cutover (${cutoverDate}) set verified 45F/42E/1D, blocked duplicate cutover & carried forward to Jan 2027`;
     });
 
     // 3J. Audit Log Immutability Verification

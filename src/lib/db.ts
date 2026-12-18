@@ -1806,6 +1806,33 @@ export async function recordInventoryAdjustment(payload: {
   }
 }
 
+export async function reconcileInventoryCutover(payload: {
+  cutover_date: string;
+  reason: string;
+  idempotency_key?: string;
+  balances: Array<{
+    cylinder_type_id: string;
+    physical_full: number;
+    physical_empty: number;
+    physical_damaged: number;
+  }>;
+}): Promise<{ success: boolean; applied_count: number; deduplicated_count?: number }> {
+  assertBackendAccess();
+  const { data, error } = await supabase.rpc('reconcile_inventory_cutover_v2', {
+    p_cutover_date: payload.cutover_date,
+    p_balances: payload.balances,
+    p_reason: payload.reason,
+    p_idempotency_key: payload.idempotency_key || null,
+  });
+  if (error) {
+    if (error.code === '42883' || error.code === 'PGRST202') {
+      throw new Error('Cutover reconciliation requires applying the V2 cutover migration (20261209000002).');
+    }
+    throw new Error(error.message);
+  }
+  return data as { success: boolean; applied_count: number; deduplicated_count?: number };
+}
+
 // -------------------------------------------------------------
 // INVENTORY OPENING BALANCES (NORMALIZED SUPABASE AUTHORITATIVE TABLE)
 // -------------------------------------------------------------

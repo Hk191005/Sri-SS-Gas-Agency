@@ -8,6 +8,7 @@ import {
 import { CylinderReturnModal } from '../components/cylinders/CylinderReturnModal';
 import { EditOpeningStockModal } from '../components/cylinders/EditOpeningStockModal';
 import { InventoryAdjustmentModal } from '../components/cylinders/InventoryAdjustmentModal';
+import { CutoverReconciliationModal } from '../components/cylinders/CutoverReconciliationModal';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -74,6 +75,7 @@ export const Cylinders: React.FC = () => {
   const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
   const [isOpeningStockModalOpen, setIsOpeningStockModalOpen] = useState(false);
   const [isAdjustmentModalOpen, setIsAdjustmentModalOpen] = useState(false);
+  const [isCutoverModalOpen, setIsCutoverModalOpen] = useState(false);
 
   const activeRange = useMemo(() => {
     if (filterMode === 'custom') {
@@ -151,6 +153,14 @@ export const Cylinders: React.FC = () => {
               icon={<Wrench className="w-4 h-4 text-[#E31B23]" />}
             >
               Adjustment
+            </Button>
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={() => setIsCutoverModalOpen(true)}
+              icon={<ShieldCheck className="w-4 h-4 text-[#E31B23]" />}
+            >
+              Cutover Reconcile
             </Button>
             <Button
               variant="primary"
@@ -240,20 +250,30 @@ export const Cylinders: React.FC = () => {
 
       {/* Negative Reconciliation Warning (Never Silently Masked) */}
       {!loading && negativeDiscrepancies.length > 0 && (
-        <div className="p-4 bg-[#FFFBEB] dark:bg-amber-950/20 border border-amber-300 dark:border-amber-800/50 rounded-2xl flex items-start gap-3 text-xs">
-          <AlertTriangle className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <h4 className="font-black text-[#92400E] dark:text-amber-300">
-              Historical Opening Balance Reconciliation Notice
-            </h4>
-            <p className="text-[#78350F] dark:text-amber-200 font-semibold leading-relaxed">
-              The following cylinder types show negative derived closing stock because historical sales recorded before initial supplier bills exceed the current baseline opening stock:{' '}
-              {negativeDiscrepancies
-                .map((d) => `${d.name} (Full: ${d.closing_full}, Empty: ${d.closing_empty})`)
-                .join('; ')}
-              . Please verify physical warehouse count and update Opening Stock or record missing supplier invoices.
-            </p>
+        <div className="p-4 bg-[#FFFBEB] dark:bg-amber-950/20 border border-amber-300 dark:border-amber-800/50 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h4 className="font-black text-[#92400E] dark:text-amber-300">
+                Historical Opening Balance Reconciliation Notice
+              </h4>
+              <p className="text-[#78350F] dark:text-amber-200 font-semibold leading-relaxed">
+                The following cylinder types show negative derived closing stock because historical sales recorded before initial supplier bills exceed the current baseline opening stock:{' '}
+                {negativeDiscrepancies
+                  .map((d) => `${d.name} (Full: ${d.closing_full}, Empty: ${d.closing_empty})`)
+                  .join('; ')}
+                . Verify physical warehouse stock and record an audited cutover count or missing historical bills.
+              </p>
+            </div>
           </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setIsCutoverModalOpen(true)}
+            className="shrink-0"
+          >
+            Reconcile Physical Stock
+          </Button>
         </div>
       )}
 
@@ -524,6 +544,13 @@ export const Cylinders: React.FC = () => {
         isOpen={isAdjustmentModalOpen}
         onClose={() => setIsAdjustmentModalOpen(false)}
         onSuccess={loadData}
+      />
+
+      <CutoverReconciliationModal
+        isOpen={isCutoverModalOpen}
+        onClose={() => setIsCutoverModalOpen(false)}
+        onSuccess={loadData}
+        currentItems={items}
       />
     </div>
   );

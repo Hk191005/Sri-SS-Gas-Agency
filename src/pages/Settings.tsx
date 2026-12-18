@@ -10,6 +10,7 @@ import type { CylinderType } from '../types/database.types';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import {
   Settings as SettingsIcon,
   Save,
@@ -91,6 +92,14 @@ export const Settings: React.FC = () => {
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+
+  // TOTP MFA State
+  const [mfaFactors, setMfaFactors] = useState<Array<{ id: string; friendly_name?: string; status: string }>>([]);
+  const [mfaEnrolling, setMfaEnrolling] = useState(false);
+  const [mfaEnrollData, setMfaEnrollData] = useState<{ factorId: string; qrCode: string; secret: string } | null>(null);
+  const [mfaVerifyCode, setMfaVerifyCode] = useState('');
+  const [mfaMessage, setMfaMessage] = useState<string | null>(null);
+  const [mfaError, setMfaError] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
@@ -182,8 +191,19 @@ export const Settings: React.FC = () => {
     }
   };
 
+  const refreshMfaFactors = async () => {
+    if (!isSupabaseConfigured()) return;
+    try {
+      const { data } = await supabase.auth.mfa.listFactors();
+      setMfaFactors(data?.totp || []);
+    } catch {
+      // Non-blocking when offline
+    }
+  };
+
   useEffect(() => {
     loadSettings();
+    refreshMfaFactors();
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -338,6 +358,75 @@ export const Settings: React.FC = () => {
       showError(err.message || 'Failed to update password');
     } finally {
       setPasswordLoading(false);
+    }
+  };
+
+  const handleEnrollTotp = async () => {
+    setMfaError(null);
+    setMfaMessage(null);
+    setMfaEnrolling(true);
+    try {
+      const { data, error } = await supabase.auth.mfa.enroll({
+        factorType: 'totp',
+        friendlyName: `SRI-SS-Admin-${new Date().toISOString().slice(0, 10)}`,
+      });
+      if (error || !data) {
+        throw new Error(error?.message || 'Unable to start TOTP enrollment.');
+      }
+      setMfaEnrollData({
+        factorId: data.id,
+        qrCode: data.totp.qr_code,
+        secret: data.totp.secret,
+      });
+      setMfaVerifyCode('');
+    } catch (err: any) {
+      setMfaError(err?.message || 'Failed to enroll MFA.');
+      showError(err?.message || 'Failed to enroll MFA');
+    } finally {
+      setMfaEnrolling(false);
+    }
+  };
+
+  const handleVerifyTotpEnroll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaEnrollData) return;
+    setMfaError(null);
+    setMfaMessage(null);
+    setMfaEnrolling(true);
+    try {
+      const { error } = await supabase.auth.mfa.challengeAndVerify({
+        factorId: mfaEnrollData.factorId,
+        code: mfaVerifyCode.replace(/\D/g, ''),
+      });
+      if (error) throw new Error(error.message);
+      setMfaEnrollData(null);
+      setMfaVerifyCode('');
+      setMfaMessage('Two-Factor Authentication (TOTP MFA) is now active on your administrator account.');
+      showSuccess('TOTP MFA enabled and verified!');
+      await refreshMfaFactors();
+    } catch (err: any) {
+      setMfaError(err?.message || 'Invalid 6-digit verification code.');
+      showError(err?.message || 'Invalid TOTP verification code');
+    } finally {
+      setMfaEnrolling(false);
+    }
+  };
+
+  const handleUnenrollTotp = async (factorId: string) => {
+    setMfaError(null);
+    setMfaMessage(null);
+    setMfaEnrolling(true);
+    try {
+      const { error } = await supabase.auth.mfa.unenroll({ factorId });
+      if (error) throw new Error(error.message);
+      setMfaMessage('Authenticator factor removed. Enroll a new device anytime.');
+      showSuccess('MFA factor removed cleanly.');
+      await refreshMfaFactors();
+    } catch (err: any) {
+      setMfaError(err?.message || 'Unable to remove MFA factor.');
+      showError(err?.message || 'Unable to remove MFA factor');
+    } finally {
+      setMfaEnrolling(false);
     }
   };
 
@@ -1099,6 +1188,124 @@ export const Settings: React.FC = () => {
             </button>
           </div>
         </form>
+      </div>
+
+      {/* Section 10: Two-Factor Authentication (TOTP MFA) */}
+      <div className="saas-card bg-white dark:bg-[#171717] border border-[#E5E7EB] dark:border-[#2A2A2A] p-6 rounded-2xl shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F1F5F9] dark:border-[#262626] pb-3">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-[#ECFDF5] dark:bg-emerald-950/40 text-[#059669] flex items-center justify-center shrink-0 border border-emerald-200/70">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-black text-[#111111] dark:text-white">Two-Factor Authentication (TOTP MFA)</h3>
+              <p className="text-[11px] font-semibold text-[#737373]">Protect administrator login using Google Authenticator, Authy, or 1Password</p>
+            </div>
+          </div>
+          {!mfaEnrollData && (
+            <button
+              type="button"
+              onClick={handleEnrollTotp}
+              disabled={mfaEnrolling}
+              className="px-4 py-2 min-h-[40px] bg-[#E31B23] hover:bg-[#C9151C] text-white text-xs font-black rounded-xl transition-all disabled:opacity-50 shrink-0"
+            >
+              {mfaEnrolling ? 'Preparing...' : 'Enroll Authenticator App'}
+            </button>
+          )}
+        </div>
+
+        {mfaMessage && (
+          <div className="p-3.5 bg-[#F0FDF4] border border-emerald-200 text-[#16A34A] rounded-xl text-xs font-bold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-[#16A34A]" />
+            <span>{mfaMessage}</span>
+          </div>
+        )}
+
+        {mfaError && (
+          <div className="p-3.5 bg-[#FFF1F2] border border-[#FECDD3] text-[#DC2626] rounded-xl text-xs font-bold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-[#DC2626]" />
+            <span>{mfaError}</span>
+          </div>
+        )}
+
+        {mfaEnrollData && (
+          <form onSubmit={handleVerifyTotpEnroll} className="p-4 bg-[#FAFAFA] dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl space-y-4">
+            <div className="flex flex-col sm:flex-row items-center gap-4">
+              <img
+                src={mfaEnrollData.qrCode}
+                alt="TOTP MFA QR Code"
+                className="w-36 h-36 bg-white p-2 rounded-xl border border-[#E5E5E5]"
+              />
+              <div className="space-y-2 text-xs">
+                <p className="font-black text-[#111111] dark:text-white">Scan QR Code in Authenticator App</p>
+                <p className="text-[#525252] dark:text-[#D4D4D4] font-semibold">
+                  Or enter secret manually:{' '}
+                  <code className="px-2 py-0.5 bg-white dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded font-mono select-all">
+                    {mfaEnrollData.secret}
+                  </code>
+                </p>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    required
+                    value={mfaVerifyCode}
+                    onChange={(e) => setMfaVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="6-digit code"
+                    className="w-36 px-3 py-2 bg-white dark:bg-[#171717] border border-[#D1D5DB] dark:border-[#2A2A2A] rounded-xl text-xs font-black tracking-widest"
+                  />
+                  <button
+                    type="submit"
+                    disabled={mfaEnrolling || mfaVerifyCode.length !== 6}
+                    className="px-4 py-2 bg-[#16A34A] hover:bg-emerald-700 text-white text-xs font-black rounded-xl disabled:opacity-50"
+                  >
+                    Verify & Activate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMfaEnrollData(null)}
+                    className="px-3 py-2 text-xs font-bold text-[#737373]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+        )}
+
+        <div className="space-y-2">
+          {mfaFactors.filter((f) => f.status === 'verified').length === 0 ? (
+            <p className="text-xs font-semibold text-[#737373]">
+              No verified TOTP authenticator enrolled yet. Existing password login remains active so you are never locked out; enrolling an authenticator upgrades logins to MFA (AAL2).
+            </p>
+          ) : (
+            mfaFactors
+              .filter((f) => f.status === 'verified')
+              .map((factor) => (
+                <div
+                  key={factor.id}
+                  className="flex items-center justify-between p-3 bg-[#F8FAFC] dark:bg-[#1F1F1F] border border-[#E5E7EB] dark:border-[#2A2A2A] rounded-xl text-xs"
+                >
+                  <div className="flex items-center gap-2 font-black text-[#111111] dark:text-white">
+                    <ShieldCheck className="w-4 h-4 text-[#16A34A]" />
+                    <span>{factor.friendly_name || 'Authenticator App (TOTP)'}</span>
+                    <span className="px-2 py-0.5 text-[10px] rounded-full bg-emerald-100 text-emerald-800 font-black">VERIFIED</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={mfaEnrolling}
+                    onClick={() => handleUnenrollTotp(factor.id)}
+                    className="px-3 py-1.5 text-[11px] font-bold text-[#DC2626] hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg"
+                  >
+                    Remove Device
+                  </button>
+                </div>
+              ))
+          )}
+        </div>
       </div>
     </div>
   );
