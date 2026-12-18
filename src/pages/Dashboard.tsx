@@ -460,14 +460,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ onOpenQuickAction }) => {
               </div>
             ) : (
               stockSummaries.map((stock) => {
-                const percentVal = stock.total > 0 ? Math.min(100, Math.round((stock.available / stock.total) * 100)) : 0;
+                const percentVal = stock.total > 0 ? Math.max(0, Math.min(100, Math.round((stock.available / stock.total) * 100))) : 0;
+                const isNegativeStock = stock.available < 0;
                 const isOutOfStock = stock.available === 0;
                 const isLowStock = stock.available > 0 && stock.available <= 5;
                 return (
                   <div key={stock.size} className="p-3 bg-[#FAFAFA] dark:bg-[#1F1F1F] rounded-xl border border-[#E5E7EB] dark:border-[#2A2A2A] space-y-2">
                     <div className="flex items-center justify-between text-xs font-bold text-[#111111] dark:text-white">
                       <span>{stock.size}</span>
-                      {isOutOfStock ? (
+                      {isNegativeStock ? (
+                        <span className="text-[#DC2626] dark:text-red-400 font-extrabold">
+                          {stock.available} Deficit (Check Opening/Bills)
+                        </span>
+                      ) : isOutOfStock ? (
                         <span className="text-[#DC2626] dark:text-red-400 font-extrabold">
                           0 Available (Out of Stock)
                         </span>
@@ -485,7 +490,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onOpenQuickAction }) => {
                     <div className="w-full bg-[#E5E7EB] dark:bg-[#2A2A2A] h-2 rounded-full overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-500 ${
-                          isOutOfStock ? 'bg-transparent' : isLowStock ? 'bg-[#D97706]' : 'bg-[#059669]'
+                          isNegativeStock || isOutOfStock ? 'bg-transparent' : isLowStock ? 'bg-[#D97706]' : 'bg-[#059669]'
                         }`}
                         style={{ width: `${percentVal}%` }}
                       ></div>

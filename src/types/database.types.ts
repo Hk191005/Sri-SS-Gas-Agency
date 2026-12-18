@@ -367,6 +367,7 @@ export interface CylinderStockSummary {
   weight_kg?: number;
   opening_balance?: number;
   opening_empty?: number;
+  opening_damaged?: number;
   available: number;
   withCustomer: number;
   empty: number;

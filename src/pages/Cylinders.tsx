@@ -10,6 +10,7 @@ import { EditOpeningStockModal } from '../components/cylinders/EditOpeningStockM
 import { InventoryAdjustmentModal } from '../components/cylinders/InventoryAdjustmentModal';
 import { CutoverReconciliationModal } from '../components/cylinders/CutoverReconciliationModal';
 import { PageHeader } from '../components/ui/PageHeader';
+import { useDataSync } from '../hooks/useDataSync';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
 import {
@@ -120,8 +121,10 @@ export const Cylinders: React.FC = () => {
     loadData();
   }, [loadData]);
 
+  useDataSync(loadData);
+
   const negativeDiscrepancies = useMemo(
-    () => items.filter((it) => it.closing_full < 0 || it.closing_empty < 0),
+    () => items.filter((it) => it.closing_full < 0 || it.closing_empty < 0 || it.closing_damaged < 0),
     [items]
   );
 

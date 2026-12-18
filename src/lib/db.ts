@@ -1,5 +1,6 @@
 import { supabase, isSupabaseConfigured, SupabaseNotConfiguredError } from './supabase';
 import { getSupplierPurchases } from './supplierDb';
+import { notifyDataUpdated } from '../hooks/useDataSync';
 import type {
   Customer,
   CustomerType,
@@ -1859,7 +1860,12 @@ export async function getInventoryOpeningBalances(): Promise<InventoryOpeningBal
  * Persists inventory opening balances atomically in Supabase via RPC or direct update with audit logging.
  */
 export async function updateInventoryOpeningBalances(
-  updates: Array<{ cylinder_type_id: string; opening_full_quantity: number }>
+  updates: Array<{
+    cylinder_type_id: string;
+    opening_full_quantity: number;
+    opening_empty_quantity?: number;
+    opening_damaged_quantity?: number;
+  }>
 ): Promise<InventoryOpeningBalance[]> {
   assertBackendAccess();
 
@@ -1867,17 +1873,23 @@ export async function updateInventoryOpeningBalances(
     throw new Error('No balance updates provided.');
   }
 
-  // Validate inputs
+  // Validate non-negative whole integers without imposing transaction-minimum restrictions
   for (const item of updates) {
     if (!item.cylinder_type_id || !isValidUUID(item.cylinder_type_id)) {
       throw new Error(`Invalid cylinder type ID: ${item.cylinder_type_id}`);
     }
-    const qty = Number(item.opening_full_quantity);
-    if (isNaN(qty) || !isFinite(qty) || qty < 0 || !Number.isInteger(qty)) {
-      throw new Error('Opening full quantity must be a non-negative whole integer.');
+    const checkInt = (raw: unknown, label: string) => {
+      const qty = Number(raw);
+      if (isNaN(qty) || !isFinite(qty) || qty < 0 || !Number.isInteger(qty) || qty > 2147483647) {
+        throw new Error(`${label} must be a non-negative whole integer.`);
+      }
+    };
+    checkInt(item.opening_full_quantity, 'Opening full quantity');
+    if (item.opening_empty_quantity !== undefined) {
+      checkInt(item.opening_empty_quantity, 'Opening empty quantity');
     }
-    if (qty > 100000) {
-      throw new Error('Opening full quantity cannot exceed 100,000 units.');
+    if (item.opening_damaged_quantity !== undefined) {
+      checkInt(item.opening_damaged_quantity, 'Opening damaged quantity');
     }
   }
 
@@ -1887,24 +1899,29 @@ export async function updateInventoryOpeningBalances(
   });
 
   if (!rpcError && rpcData) {
+    notifyDataUpdated('opening_stock');
     return await getInventoryOpeningBalances();
   }
 
   if (rpcError) {
     console.warn('RPC update_inventory_opening_balances failed, attempting direct upsert:', rpcError.message);
-    // Fallback: direct upsert with audit logging
     const results: InventoryOpeningBalance[] = [];
     for (const item of updates) {
+      const rowPayload: Record<string, unknown> = {
+        cylinder_type_id: item.cylinder_type_id,
+        opening_full_quantity: item.opening_full_quantity,
+        updated_at: new Date().toISOString(),
+      };
+      if (item.opening_empty_quantity !== undefined) {
+        rowPayload.opening_empty_quantity = item.opening_empty_quantity;
+      }
+      if (item.opening_damaged_quantity !== undefined) {
+        rowPayload.opening_damaged_quantity = item.opening_damaged_quantity;
+      }
+
       const { data, error } = await supabase
         .from('inventory_opening_balances')
-        .upsert(
-          {
-            cylinder_type_id: item.cylinder_type_id,
-            opening_full_quantity: item.opening_full_quantity,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'cylinder_type_id' }
-        )
+        .upsert(rowPayload, { onConflict: 'cylinder_type_id' })
         .select('*, cylinder_type:cylinder_types(*)')
         .single();
 
@@ -1915,13 +1932,17 @@ export async function updateInventoryOpeningBalances(
         await logAudit('opening_stock_updated', 'inventory_opening_balances', data.id, {
           cylinder_type_id: item.cylinder_type_id,
           new_opening_quantity: item.opening_full_quantity,
+          new_opening_empty: item.opening_empty_quantity,
+          new_opening_damaged: item.opening_damaged_quantity,
         });
         results.push(data as InventoryOpeningBalance);
       }
     }
+    notifyDataUpdated('opening_stock');
     return results;
   }
 
+  notifyDataUpdated('opening_stock');
   return await getInventoryOpeningBalances();
 }
 
@@ -2233,6 +2254,7 @@ export async function getCylinderStockSummary(): Promise<CylinderStockSummary[]>
     weight_kg: item.weight_kg,
     opening_balance: item.opening_full,
     opening_empty: item.opening_empty,
+    opening_damaged: item.opening_damaged,
     available: item.closing_full,
     withCustomer: item.closing_customer_held,
     empty: item.closing_empty,
@@ -2385,11 +2407,11 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     .filter((sp) => sp.status === 'confirmed')
     .reduce((sum, sp) => sum + (Number(sp.outstanding_amount) || 0), 0);
 
-  // Available cylinders query from stock summary
+  // Available cylinders query from stock summary (preserves negative deficits accurately)
   let availableCylinders = 0;
   try {
     const cylinderStock = await getCylinderStockSummary();
-    availableCylinders = cylinderStock.reduce((sum, c) => sum + Math.max(0, c.available), 0);
+    availableCylinders = cylinderStock.reduce((sum, c) => sum + c.available, 0);
   } catch (e) {
     console.warn('Cylinder stock summary error in stats:', e);
   }

@@ -717,6 +717,99 @@ if (adminEmail && adminPassword) {
       return `Cutover (${cutoverDate}) repaired 45F/42E/1D, blocked bad inputs/concurrent dup, preserved P&L & carried forward to Jan 2027`;
     });
 
+    // 3I-c. Unrestricted Opening Stock Editing (Full/Empty/Damaged, 0 with 18 Sales, Negative Allowed, Carry-Forward & P&L)
+    await check('Opening stock freely edits full/empty/damaged (0 & 5 with 18 sales), allows negative balances & updates reports', async () => {
+      const openCylRes = await adminClient
+        .from('cylinder_types')
+        .insert({ name: `E2E-OPEN-${testRunId}`, weight_kg: 4, default_price: 650, is_active: true })
+        .select('id')
+        .single();
+      assert.ok(!openCylRes.error && openCylRes.data?.id, `Create open-test cylinder failed: ${openCylRes.error?.message}`);
+      const openCylId = openCylRes.data.id;
+
+      // Seed temporary 30 full to allow a genuine 18-unit sale transaction (tests do not bypass sale stock validation)
+      const seedOpen = await adminClient.rpc('update_inventory_opening_balances', {
+        p_balances: [{ cylinder_type_id: openCylId, opening_full_quantity: 30, opening_empty_quantity: 0, opening_damaged_quantity: 0 }],
+      });
+      assert.ok(!seedOpen.error, `Initial opening setup failed: ${seedOpen.error?.message}`);
+
+      const sale18 = await adminClient.rpc('create_sale_transaction_v2', {
+        p_customer_id: testCustomerId,
+        p_purchase_date: '2026-12-10',
+        p_items: [{ cylinder_type_id: openCylId, quantity: 18, unit_price: 650 }],
+        p_payment_amount: 11700,
+        p_payment_method: 'cash',
+        p_delivery_status: 'delivered',
+        p_idempotency_key: `OPEN18_${testRunId}`,
+      });
+      assert.ok(!sale18.error && sale18.data?.success, `18-unit sale setup failed: ${sale18.error?.message}`);
+
+      const finBaseline = await adminClient.rpc('get_financial_report_v2', { p_start_date: '2026-12-01', p_end_date: '2026-12-31' });
+      assert.ok(!finBaseline.error && finBaseline.data);
+
+      // 1. Reduce opening stock all the way down to 0 despite 18 recorded sales
+      const updZero = await adminClient.rpc('update_inventory_opening_balances', {
+        p_balances: [{ cylinder_type_id: openCylId, opening_full_quantity: 0, opening_empty_quantity: 0, opening_damaged_quantity: 0 }],
+      });
+      assert.ok(!updZero.error, `Opening stock = 0 rejected despite requirement: ${updZero.error?.message}`);
+
+      const repZero = await adminClient.rpc('get_monthly_inventory_report', { p_start_date: '2026-12-01', p_end_date: '2026-12-31' });
+      const rowZero = repZero.data.items.find((r) => r.cylinder_type_id === openCylId);
+      assert.equal(rowZero.opening_full, 0);
+      assert.equal(rowZero.full_sold, 18);
+      assert.equal(rowZero.closing_full, -18);
+
+      // 2. Repeatedly edit to 5 full / 4 empty / 2 damaged -> closing_full must be -13, empty 4, damaged 2
+      const updFive = await adminClient.rpc('update_inventory_opening_balances', {
+        p_balances: [{ cylinder_type_id: openCylId, opening_full_quantity: 5, opening_empty_quantity: 4, opening_damaged_quantity: 2 }],
+      });
+      assert.ok(!updFive.error, `Opening stock = 5 rejected: ${updFive.error?.message}`);
+
+      const repFive = await adminClient.rpc('get_monthly_inventory_report', { p_start_date: '2026-12-01', p_end_date: '2026-12-31' });
+      const janFive = await adminClient.rpc('get_monthly_inventory_report', { p_start_date: '2027-01-01', p_end_date: '2027-01-31' });
+      const rowFive = repFive.data.items.find((r) => r.cylinder_type_id === openCylId);
+      const janRowFive = janFive.data.items.find((r) => r.cylinder_type_id === openCylId);
+      assert.equal(rowFive.opening_full, 5);
+      assert.equal(rowFive.opening_empty, 4);
+      assert.equal(rowFive.opening_damaged, 2);
+      assert.equal(rowFive.closing_full, -13);
+      assert.equal(rowFive.closing_empty, 4);
+      assert.equal(rowFive.closing_damaged, 2);
+      assert.equal(janRowFive.opening_full, -13);
+      assert.equal(janRowFive.opening_empty, 4);
+      assert.equal(janRowFive.opening_damaged, 2);
+
+      // 3. Increase to 25, then decrease back to 0 cleanly; verify historical sales & financial report remain untouched
+      const updUp = await adminClient.rpc('update_inventory_opening_balances', {
+        p_balances: [{ cylinder_type_id: openCylId, opening_full_quantity: 25, opening_empty_quantity: 1, opening_damaged_quantity: 0 }],
+      });
+      assert.ok(!updUp.error);
+      const repUp = await adminClient.rpc('get_monthly_inventory_report', { p_start_date: '2026-12-01', p_end_date: '2026-12-31' });
+      assert.equal(repUp.data.items.find((r) => r.cylinder_type_id === openCylId).closing_full, 7);
+
+      const updBackDown = await adminClient.rpc('update_inventory_opening_balances', {
+        p_balances: [{ cylinder_type_id: openCylId, opening_full_quantity: 0 }],
+      });
+      assert.ok(!updBackDown.error);
+      const repBackDown = await adminClient.rpc('get_monthly_inventory_report', { p_start_date: '2026-12-01', p_end_date: '2026-12-31' });
+      const rowBackDown = repBackDown.data.items.find((r) => r.cylinder_type_id === openCylId);
+      assert.equal(rowBackDown.closing_full, -18);
+      // Verify omitted empty/damaged fields were preserved safely (1E, 0D) rather than accidentally wiped
+      assert.equal(rowBackDown.opening_empty, 1);
+
+      const finAfter = await adminClient.rpc('get_financial_report_v2', { p_start_date: '2026-12-01', p_end_date: '2026-12-31' });
+      assert.equal(Number(finAfter.data.net_sales), Number(finBaseline.data.net_sales), 'Opening stock edit altered net sales');
+      assert.equal(Number(finAfter.data.cogs), Number(finBaseline.data.cogs), 'Opening stock edit altered COGS');
+      assert.equal(Number(finAfter.data.net_operating_profit), Number(finBaseline.data.net_operating_profit), 'Opening stock edit altered NOP');
+
+      const saleStillExists = await adminClient.from('purchases').select('id').eq('id', sale18.data.purchase_id).single();
+      assert.ok(!saleStillExists.error && saleStillExists.data?.id === sale18.data.purchase_id, 'Historical 18-unit sale altered/deleted');
+
+      const auditRows = await adminClient.from('audit_logs').select('metadata').eq('action', 'opening_stock_updated').order('created_at', { ascending: false }).limit(10);
+      assert.ok(!auditRows.error && auditRows.data.some((a) => a.metadata?.cylinder_type_id === openCylId), 'Missing opening_stock_updated audit log');
+      return 'Opening stock 0 & 5 with 18 sales (-18 / -13), empty/damaged edits, repeat inc/dec, Jan 2027 carry-forward & P&L consistency verified';
+    });
+
     // 3J. Audit Log Immutability Verification
     await check('Audit logs are immutable even for authenticated admins (UPDATE/DELETE blocked)', async () => {
       const logs = await adminClient.from('audit_logs').select('id').limit(1);

@@ -246,10 +246,6 @@ export const Settings: React.FC = () => {
         setErrorMsg(`${item.label} must be a valid non-negative whole integer.`);
         return;
       }
-      if (item.val > 100000) {
-        setErrorMsg(`${item.label} cannot exceed 100,000 units.`);
-        return;
-      }
     }
 
     setSaving(true);
