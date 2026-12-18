@@ -62,6 +62,9 @@ BEGIN
 
   v_cutover_tag := to_char(p_cutover_date, 'YYYYMMDD');
 
+  -- Serialize concurrent cutover submissions for the exact same cutover date
+  PERFORM pg_advisory_xact_lock(hashtext('CUTOVER_' || v_cutover_tag));
+
   IF p_idempotency_key IS NOT NULL AND EXISTS (
     SELECT 1 FROM public.audit_logs
     WHERE action = 'INVENTORY_CUTOVER_RECONCILED'
@@ -71,7 +74,24 @@ BEGIN
       'success', true,
       'deduplicated', true,
       'cutover_date', p_cutover_date,
-      'applied_count', 0
+      'applied_count', 0,
+      'deduplicated_count', jsonb_array_length(p_balances)
+    );
+  END IF;
+
+  -- Prevent duplicate reconciliation on the same documented cutover date (even for 0-delta verifications)
+  IF EXISTS (
+    SELECT 1 FROM public.audit_logs
+    WHERE action = 'INVENTORY_CUTOVER_RECONCILED'
+      AND metadata->>'cutover_date' = p_cutover_date::text
+      AND COALESCE((metadata->>'applied_count')::integer, 0) > 0
+  ) THEN
+    RETURN jsonb_build_object(
+      'success', true,
+      'deduplicated', true,
+      'cutover_date', p_cutover_date,
+      'applied_count', 0,
+      'deduplicated_count', jsonb_array_length(p_balances)
     );
   END IF;
 

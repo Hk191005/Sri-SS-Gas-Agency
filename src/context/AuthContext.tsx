@@ -114,16 +114,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const evaluateMfaGate = useCallback(async (): Promise<{ required: boolean; factorId: string | null }> => {
     try {
-      const { data: aalData, error: aalErr } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      const [{ data: aalData, error: aalErr }, { data: factorsData }] = await Promise.all([
+        supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+        supabase.auth.mfa.listFactors(),
+      ]);
       if (aalErr || !aalData) {
         return { required: false, factorId: null };
       }
-      if (aalData.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2') {
-        const { data: factorsData } = await supabase.auth.mfa.listFactors();
-        const verifiedTotp = factorsData?.totp?.find((f) => f.status === 'verified');
-        if (verifiedTotp?.id) {
-          return { required: true, factorId: verifiedTotp.id };
-        }
+      const verifiedTotp = factorsData?.totp?.find((f) => f.status === 'verified');
+      if (verifiedTotp?.id && aalData.currentLevel !== 'aal2') {
+        return { required: true, factorId: verifiedTotp.id };
       }
       return { required: false, factorId: null };
     } catch {

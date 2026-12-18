@@ -3,125 +3,95 @@
 **Report Updated:** 2026-12-18 (IST / `Asia/Kolkata`)  
 **Repository:** `https://github.com/Hk191005/Sri-SS-Gas-Agency`  
 **Release Branch:** `feature/gas-agency-v2-production-hardening` (`main` untouched / not merged)  
-**Final Production Readiness Classification:** **`NOT READY FOR PRODUCTION — LOCAL STAGING & CORRECTIVE MIGRATIONS VERIFIED; BLOCKED ON ACCOUNT AUTH RECONNECT, REMOTE STAGING GATE COMPLETION, BACKUPS, AUTH SETTINGS & OWNER APPROVAL`**
+**Final Production Readiness Classification:** **`NOT READY FOR PRODUCTION — ALL LOCAL DRIFTED DB, AAL2 MFA, CUTOVER UI, BACKUP/RESTORE & OFFLINE CI CHECKS PASSED; BLOCKED ON ACCOUNT AUTH RECONNECT, REMOTE STAGING GATE EXECUTION, PREVIEW LINKING, LIVE BACKUP & OWNER APPROVAL`**
 
 ---
 
 ## 1. Account Connectivity & Website URL Status
 
-- **Configured Legacy URL Check:** `https://ssgasagency.netlify.app` ([`src/lib/supabase.ts`](src/lib/supabase.ts)) previously returned **HTTP `404 Not Found`** for `/`, `/sw.js`, and `/.env`. Live production Netlify site identity and headers remain **BLOCKED** until Netlify CLI is authenticated and the linked site is verified.
-- **CLI / MCP Connectivity Observed:**
-  - `github-mcp-server`: Returning `401 Bad credentials` (token expired/revoked); `gh` CLI is not installed (`winget install --id GitHub.cli` optional if PR automation is desired, or use GitHub Web UI compare link).
-  - `netlify-cli` (`npx -y netlify-cli`): Not logged in (`npx netlify-cli login` required interactively in browser to run `npx netlify-cli sites:list` and confirm the real Netlify Site ID/URL).
-  - `supabase` CLI (`3.5.0`) / MCP: Supabase MCP (`call_mcp_tool`) became unavailable in the current session after a server restart, and CLI requires `npx supabase login` (or `SUPABASE_ACCESS_TOKEN`).
+- **Legacy Netlify URL Check:** `https://ssgasagency.netlify.app` previously returned HTTP `404`.
+- **Blocked Auth/CLI Access:**
+  - `github-mcp-server`: Returning `401 Bad credentials`; `gh` CLI is not installed (`winget install --id GitHub.cli` optional, or use GitHub PR compare link).
+  - `netlify-cli`: Not logged in (`npx netlify-cli login` required interactively to run `npx netlify-cli sites:list`, identify the actual Netlify site/URL, and link preview env vars to staging `zngdtncyqflogqnzzbkl`).
+  - `supabase` CLI / MCP: Supabase MCP (`call_mcp_tool`) unavailable after server restart and CLI requires `npx supabase login` / `SUPABASE_ACCESS_TOKEN`.
 - **Pull Request Compare URL (Not Merged):**  
   `https://github.com/Hk191005/Sri-SS-Gas-Agency/compare/main...feature/gas-agency-v2-production-hardening`
 
 ---
 
-## 2. Remote Free-Tier Staging & Mandatory Release Gate Status
+## 2. Remote Free-Tier Staging (`zngdtncyqflogqnzzbkl`) & Mandatory Release Gate
 
-- **Free-Tier Remote Staging Project Provisioned (`$0 tier_free`):**
-  - **Organization:** `Sri SS Gas Agency`
-  - **Project Name:** `Sri SS Gas Agency Staging`
-  - **Project Ref:** `zngdtncyqflogqnzzbkl`
-  - **API URL:** `https://zngdtncyqflogqnzzbkl.supabase.co` (`ap-south-1`, `ACTIVE_HEALTHY`, PostgreSQL `17.12`)
-  - **Schema Push & Remote Gate Execution Status:** **BLOCKED** in this session because Supabase MCP disconnected after server restart and CLI lacks `SUPABASE_ACCESS_TOKEN` (`migrations: []` on `zngdtncyqflogqnzzbkl`).
-  - **Mandatory Release Gate Workflow:** [`.github/workflows/release-verification-gate.yml`](.github/workflows/release-verification-gate.yml) runs `PRODUCTION_BUILD_STRICT: 'true'` and `node test_db_integration_v2.mjs --require-full-auth` without `continue-on-error` and exits with code `2` when staging secrets are absent.
-  - **Owner Setup Needed for Remote Gate:** Push repository migrations cleanly to `zngdtncyqflogqnzzbkl` using `supabase link --project-ref zngdtncyqflogqnzzbkl && supabase db push`, create synthetic `admin` and `non-admin` staging test users (`admin_users`), and configure GitHub Actions secrets/vars (`STAGING_SUPABASE_URL`, `STAGING_SUPABASE_ANON_KEY`, `STAGING_TEST_ADMIN_*`, `STAGING_TEST_USER_*`, `STAGING_TEST_DISABLED_ADMIN_*`).
+- **Project Identity & Eligibility:** **`Sri SS Gas Agency Staging`** (`zngdtncyqflogqnzzbkl`, `https://zngdtncyqflogqnzzbkl.supabase.co`, `ap-south-1`, `$0 tier_free`, `ACTIVE_HEALTHY`, PostgreSQL `17.12`).
+- **Verified Remote Connectivity (`2026-12-18`):**
+  - `GET /auth/v1/settings` returned HTTP `200` (`email: true`, `anonymous_users: false`, `mailer_autoconfirm: false`, `disable_signup: false`).
+  - `GET /rest/v1/customers?select=id&limit=1` returned `{"code":"PGRST205","message":"Could not find the table 'public.customers' in the schema cache"}`, confirming live PostgREST reachability and `0` applied application migrations (`migrations: []`).
+- **Remote Gate Blocker:** Pushing migrations & running [`.github/workflows/release-verification-gate.yml`](.github/workflows/release-verification-gate.yml) against `zngdtncyqflogqnzzbkl` is blocked until owner runs `npx supabase login` (or reconnects Supabase MCP), pushes migrations to `zngdtncyqflogqnzzbkl`, creates synthetic staging accounts, and sets GitHub Actions staging secrets/vars.
 
 ---
 
-## 3. Production Baseline, Schema Drift & Corrective Migrations (NOT EXECUTED ON PRODUCTION)
+## 3. Production Schema Drift, Corrective Migrations & Repeated/Rollback Proof
 
-No production data, auth records, or schema in `fvhrydfquqkyyrbahzxh` were modified.
-
-### Baseline Snapshot (`fvhrydfquqkyyrbahzxh`, Read-Only)
-- **Customers:** `44` total (`37` `customer_documents` rows)
-- **Sales & Collections:** `77` `purchases`, `75` `payments`, `43` `deposits`
-- **Supplier Purchases:** `32` confirmed (`66` qty) + `3` cancelled (`9` qty)
-- **Movements & Logs:** `19` `cylinder_movements`, `5` `inventory_opening_balances`
-
-### Resolving Migration `20261202171501` Drift (Without Rewriting History)
-- **Finding:** `supabase_migrations.schema_migrations` records `20261202171501` (`v2_security_search_and_export_hardening`) with `pg_trgm` enabled, while `rate_limit_events`, `check_rate_limit`, `search_customers_for_sale`, `prepare_customer_proof_export`, `idx_customers_trgm_*`, `supplier-bills` / `expense-receipts` private buckets, split `audit_logs` immutability policies, and `public.update_supplier_purchase` (`GREATEST` replacing broken `GREATER`) are missing.
-- **Created Corrective Forward Migration:** [`supabase/migrations/20261209000001_v2_corrective_forward_security_and_search_sync.sql`](supabase/migrations/20261209000001_v2_corrective_forward_security_and_search_sync.sql) — strictly idempotent, preserves existing data/migration history.
-- **Verified Local Drift Reconstruction Proof (Docker PostgreSQL 17.12):**
-  - Reconstructed pre-V2 baseline + `20261202171501` drift + `GREATER(0,1)` bug (`PRE-DRIFT CHECK: f|f|f|f`).
-  - Applied `20261209000001` + `20261209000002`: **`POST-CORRECTIVE CHECK: t|t|t|t|t|t|t`** (all 7 drifted tables, RPCs, trigram indexes, private buckets, and cutover RPC verified).
+- **Production Baseline Snapshot (`fvhrydfquqkyyrbahzxh`, Read-Only / Unmodified):** `44` customers, `37` `customer_documents`, `77` sales (`purchases`), `75` `payments`, `43` `deposits`, `32` confirmed + `3` cancelled `supplier_purchases`, `19` `cylinder_movements`, `5` `inventory_opening_balances`. `update_supplier_purchase` on production still contains `GREATER(...)` while `20261202171501` drift left `rate_limit_events`, `check_rate_limit`, `search_customers_for_sale`, `prepare_customer_proof_export`, trigram indexes, `supplier-bills`/`expense-receipts` buckets, and split `audit_logs` policies missing.
+- **Verified Migrations & Rollbacks (Isolated Local Drifted Docker PostgreSQL `17.12`):**
+  - [`supabase/migrations/20261209000001_v2_corrective_forward_security_and_search_sync.sql`](supabase/migrations/20261209000001_v2_corrective_forward_security_and_search_sync.sql): Healed simulated `20261202171501` drift (`PRE-DRIFT: f|f` -> healed cleanly).
+  - [`supabase/migrations/20261209000002_v2_inventory_cutover_reconciliation.sql`](supabase/migrations/20261209000002_v2_inventory_cutover_reconciliation.sql) + [`supabase/migrations/rollback/20261209000002_rollback_inventory_cutover_reconciliation.sql`](supabase/migrations/rollback/20261209000002_rollback_inventory_cutover_reconciliation.sql): Hardened with date-level `pg_advisory_xact_lock` and audit-log same-date deduplication (catches zero-delta cutovers).
+  - [`supabase/migrations/20261209000003_v2_mfa_aal2_enforcement.sql`](supabase/migrations/20261209000003_v2_mfa_aal2_enforcement.sql) + [`supabase/migrations/rollback/20261209000003_rollback_mfa_aal2_enforcement.sql`](supabase/migrations/rollback/20261209000003_rollback_mfa_aal2_enforcement.sql): Upgrades `public.is_admin()` to require JWT `aal = 'aal2'` whenever an admin has a verified MFA factor in `auth.mfa_factors`, while preserving AAL1 access for admins without enrolled factors (zero accidental lockout).
+  - **Repeated Execution Parity Proof:** Re-executed `000001`, `000002`, and `000003` twice over populated synthetic tables (`1|1|1 === 1|1|1` — `0` dropped or duplicated rows).
+  - **Rollback & Re-Apply Proof:** Executed rollbacks `000003` & `000002` (`f|f`) and re-applied (`t|t`) cleanly.
 
 ---
 
-## 4. Inventory Discrepancy Root Cause & Cutover Reconciliation Workflow
+## 4. Inventory Discrepancies & Cutover Reconciliation Verification
 
-- **Root Cause Identified (Read-Only):**
-  - `agency_settings` retained defaults (`opening_stock_4kg: 40`, `12kg: 150`, `17kg: 60`, `21kg: 80`), while `inventory_opening_balances` was lowered to `4, 0, 1, 0, 0`.
-  - Historical recorded sales (`18` x `4 kg`, `38` x `12 kg`, `23` x `17 kg`; earliest sale `2026-06-06`, earliest supplier purchase `2026-06-03`) exceed opening + confirmed supplier purchases (`4+9=13`, `0+37=37`, `1+20=21`), creating implicit math deficits of `4 kg: -5`, `12 kg: -1`, `17 kg: -2`.
-  - Per non-fabrication rules, these are **not** auto-recognized as P&L losses and historical records are untouched.
-- **Implemented Cutover Workflow:**
-  - Migration: [`supabase/migrations/20261209000002_v2_inventory_cutover_reconciliation.sql`](supabase/migrations/20261209000002_v2_inventory_cutover_reconciliation.sql) (`reconcile_inventory_cutover_v2(date, jsonb, text, text)`)
-  - Rollback: [`supabase/migrations/rollback/20261209000002_rollback_inventory_cutover_reconciliation.sql`](supabase/migrations/rollback/20261209000002_rollback_inventory_cutover_reconciliation.sql) (tested cleanly `t -> f -> t` locally)
-  - UI & API: [`src/lib/db.ts`](src/lib/db.ts) (`reconcileInventoryCutover`), [`src/components/cylinders/CutoverReconciliationModal.tsx`](src/components/cylinders/CutoverReconciliationModal.tsx), [`src/pages/Cylinders.tsx`](src/pages/Cylinders.tsx).
-  - Enforces transaction-scoped `pg_advisory_xact_lock`, `unit_cost = NULL` (no unverified COGS distortion), same-date & idempotency duplicate blocking, `audit_logs` attribution, and automatic carry-forward into subsequent months.
+- **Root Cause (Unaltered on Production):** `inventory_opening_balances` (`4, 0, 1, 0, 0`) vs higher `agency_settings` defaults (`40, 150, 60, 80`) and historical sales (`18` x `4 kg`, `38` x `12 kg`, `23` x `17 kg`) produce implicit negative deficits (`4 kg: -5`, `12 kg: -1`, `17 kg: -2`). No physical loss was fabricated.
+- **Database & Playwright UI Verification:**
+  - `test_db_integration_v2.mjs --require-full-auth`: Verified invalid `< 5`-char reason rejection, negative physical quantity rejection, parallel concurrent `reconcile_inventory_cutover_v2` deduplication (`applied_count = 1`, `deduplicated_count = 1`), unchanged historical `cogs` & `net_operating_profit` in `get_financial_report_v2()`, and Jan 2027 monthly carry-forward.
+  - Playwright live browser on `/cylinders`: Exercised [`CutoverReconciliationModal.tsx`](src/components/cylinders/CutoverReconciliationModal.tsx) — verified short-reason validation, physical full/empty/damaged submission, inline modal error + toast duplicate same-date blocking.
 
 ---
 
-## 5. Production Backup Tooling & Storage Verification
+## 5. Complete TOTP MFA & Database AAL2 Boundary Verification
 
-- **Created Backup & Verification Script:** [`scripts/backup-production.mjs`](scripts/backup-production.mjs)
-  - Exports all `28` application/audit tables to `%LOCALAPPDATA%/SriSSGasAgency/backups` (never inside repo or `dist/`).
-  - Downloads private `customer-documents` binaries via short-lived `60s` signed URLs.
-  - Writes SHA-256 checksums to `manifest.json` and validates integrity via `--verify <backup-dir>`.
-- **Local Staging Backup Proof:** Verified `BACKUP_COUNTS` export across 28 tables, `STORAGE_DOWNLOADED=3/3` private files, and `PASS: Verified 31 backup file checksums` (`exit 0`).
-- **Production Backup Status:** **PENDING OWNER EXECUTION** prior to running production migrations (`fvhrydfquqkyyrbahzxh` runs on Supabase `tier_free`, which has no managed daily backups or PITR).
-
----
-
-## 6. Authentication Hardening & Non-Locking-Out TOTP MFA
-
-- **Client TOTP MFA Implementation:**
-  - [`src/context/AuthContext.tsx`](src/context/AuthContext.tsx): Evaluates `aal1 -> aal2` dynamically; requires 6-digit TOTP only when the signed-in admin already has a verified TOTP factor (`aal1` admins without an enrolled factor retain uninterrupted access).
-  - [`src/pages/Login.tsx`](src/pages/Login.tsx): Presents 6-digit TOTP challenge screen when `mfaRequired === true`.
-  - [`src/pages/Settings.tsx`](src/pages/Settings.tsx): Section 10 (**Two-Factor Authentication (TOTP MFA)**) supports QR SVG enrollment, manual setup secret, `challengeAndVerify`, active factor listing, and factor removal/recovery.
-- **Live GoTrue MFA Proof (Local Docker Supabase):** Verified `enroll` -> `challengeAndVerify` -> fresh password sign-in (`aal1 -> aal2` required & verified cleanly) -> `unenroll` recovery (`PASS`).
-- **Pending Production Auth Changes (Require Owner Approval):**
-  1. Set `disable_signup: true` in production Auth settings.
-  2. Enable leaked password protection (HaveIBeenPwned) if supported on plan.
-  3. Set provider minimum password length >= `10` chars + complexity in Supabase Auth settings.
-  4. Review stale unconfirmed `auth.users` ID `680c132d-7789-407f-9fe8-b557eab8c92b` (unmodified; never delete without approval).
-  5. Both active admins enroll TOTP MFA in **Settings → Section 10** after V2 deployment and record backup recovery steps.
+Executed live against local Docker GoTrue + PostgreSQL + Vite preview browser UI:
+- **Zero Lockout Before Enrollment:** Verified admin without MFA retains AAL1 REST/RPC access (`get_financial_report_v2`).
+- **Enrollment & QR Validation:** [`Settings.tsx`](src/pages/Settings.tsx) Section 10 generated base32 secret and valid `data:image/svg+xml` QR SVG; rejected invalid TOTP `'000000'` and activated `VERIFIED` status on valid 6-digit TOTP.
+- **Database AAL2 Enforcement (`20261209000003`):** Pre-MFA AAL1 token for MFA-enabled admin returned `0` rows from `customers`, failed privileged RPCs (`get_financial_report_v2`, `reconcile_inventory_cutover_v2`), failed `customer-documents` storage listing, and was rejected from `mfa.unenroll` removal (`AAL2` required).
+- **UI Challenge, Refresh, Logout & Recovery:** Verified UI `Logout`, [`Login.tsx`](src/pages/Login.tsx) 6-digit MFA step (rejected `'000000'`, unlocked dashboard on valid TOTP), session `refreshSession()` & browser reload preserving `aal2`, and `Remove Device` recovery cleanly restoring AAL1 login.
 
 ---
 
-## 7. Security, Build, Dependency & Secret Verification Summary
+## 6. Logical + Auth + Storage Backup & Isolated Restoration Verification
 
-Executed cleanly after all final code edits:
-- **Case-Exact Import Check (`node scripts/check-case-paths.mjs`):** `Checked 127 source/test files` — **`0` mismatches**.
-- **TypeScript (`npx tsc --noEmit`):** **`0` errors**.
-- **Lint (`npm run lint` / `oxlint`):** **`0` errors** (`80` warnings across `88` files).
-- **Production Vite Build (`npm run build`):** Built cleanly in `9.54s` (`0` `.map` files in `dist/assets`).
-- **Strict Production Config Guard (`PRODUCTION_BUILD_STRICT=true npx vite build` with placeholder URL):** Refused build cleanly (`exit 1`, `[SECURITY GATE] Refusing strict production build...`).
-- **Offline Security & Hardening (`node test_hardening_verification.mjs --offline`):** **`24 PASSED | 0 FAILED`**.
-- **Selective Customer PDF Export (`node test_bulk_customer_proof_export.mjs`):** **`25 PASSED | 0 FAILED`**.
-- **Offline V2 Suite (`node test_v2_verification.mjs --offline`):** **`18 PASSED | 0 FAILED`**.
-- **Financial Reconciliation (`node test_reconciliation_v2.mjs`):** **`3 PASSED | 0 FAILED`** (`-₹56,000` cash flow benchmark, WAC `₹1,100`/`₹4,000`, carry-forward, loan principal separation).
-- **Playwright Route & Overflow (`node test_playwright_v2.mjs`):** **`16 PASSED | 0 FAILED`**.
-- **Playwright Taste Skill 8-Viewport Visual Audit (`node test_taste_visual_v2.mjs`):** **`39 PASSED | 0 FAILED`** (`320px`–`1920px` across all 10 routes on Chromium; Firefox/WebKit binaries not installed locally).
-- **Local Drifted Docker DB Integration Suite (`node test_db_integration_v2.mjs --require-full-auth`):** **`20 PASSED | 0 FAILED`** (includes physical cutover reconciliation, duplicate blocking, Jan 2027 carry-forward, `pg_advisory_xact_lock` concurrency, immutable `audit_logs`, persistent `RATE_LIMIT_EXCEEDED`, and live `get_financial_report_v2()` rupee parity).
-- **Dependency Vulnerability Audit:**
-  - `npm audit --omit=dev`: **`0` production vulnerabilities** (`found 0 vulnerabilities`).
-  - `npm audit`: `5` moderate dev-only advisories (`0` critical, `0` high; `0` low), confined to build-time dev dependencies (non-breaking zero runtime exposure).
-- **Dual Secret Scan:**
-  - Custom (`node scripts/scan-git-secrets.mjs`): `Scanned 3134011 bytes of git history diff. PASS: 0 secrets detected across git history.`
-  - Official Gitleaks (`docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest git /repo --redact`): `32 commits scanned (~2.49 MB) — no leaks found`.
+Upgraded [`scripts/backup-production.mjs`](scripts/backup-production.mjs) to export all `28` `public.*` tables, sanitized Auth config/roster (`auth_snapshot.json`), and all `3` private storage buckets (`customer-documents`, `supplier-bills`, `expense-receipts`) with SHA-256 `manifest.json`, plus `--verify` and `--restore` (explicitly blocked from targeting production project ref `fvhrydfquqkyyrbahzxh`):
+- **Verified Local Backup -> Wipe -> Restore Parity:**
+  - Exported all `28` tables (`auth_snapshot.json`, `STORAGE_DOWNLOADED=1/1`, `30` SHA-256 checksums verified).
+  - Verified `--restore` refuses `https://fvhrydfquqkyyrbahzxh.supabase.co` (`REFUSED`).
+  - Wiped isolated DB rows cleanly (`purchases = 0`) and ran `--restore`: **`RESTORE_PARITY_VERIFIED=28/28_TABLES`** and **`RESTORE_STORAGE_VERIFIED=1/1`** (verified signed-URL fetch + SHA-256 binary equality).
 
 ---
 
-## 8. Consolidated Owner Approval & Execution Sequence
+## 7. Complete Verification Suite Counts (Post-Final Edits)
 
-1. **Reconnect Accounts & Verify Netlify Site:** Re-authenticate GitHub MCP PAT / optional `gh`, run `npx netlify-cli login` and `npx netlify-cli sites:list` to identify the real Netlify site URL, and configure Netlify preview env vars pointing to staging `zngdtncyqflogqnzzbkl` (never production).
-2. **Finish Remote Staging Gate (`zngdtncyqflogqnzzbkl`):** Push schema migrations cleanly to `zngdtncyqflogqnzzbkl`, create synthetic staging test accounts, set GitHub staging secrets/vars, and confirm `.github/workflows/release-verification-gate.yml` passes end-to-end plus branch protection on `main`.
-3. **Run & Verify Production Backups:** Run `node scripts/backup-production.mjs` against `fvhrydfquqkyyrbahzxh` and verify integrity with `node scripts/backup-production.mjs --verify <BACKUP_DIR>` outside the repository.
-4. **Approve & Execute Production Migrations:** Apply `20261209000001_v2_corrective_forward_security_and_search_sync.sql`, `20261202000002_v2_inventory_supplier_expenses_and_finance.sql`, and `20261209000002_v2_inventory_cutover_reconciliation.sql`.
-5. **Approve Production Auth Settings & Account Review:** Disable public signups (`disable_signup: true`), enable leaked password protection & 10-char password minimum, authorize disposition of `680c132d-7789-407f-9fe8-b557eab8c92b`, and enroll admin TOTP MFA in **Settings → Section 10**.
-6. **Enter Verified Physical Stock Cutover:** In **Cylinders → Cutover Reconcile**, record actual physical full/empty/damaged quantities with documented cutover date and reason.
-7. **Final Promotion:** Merge approved PR from `feature/gas-agency-v2-production-hardening` into `main`, verify live production HTTP headers + non-destructive smoke tests + pre/post record counts. Rollback scripts in `supabase/migrations/rollback/` drop V2 RPCs cleanly without destroying populated financial or customer rows.
+- `node scripts/check-case-paths.mjs`: `0` mismatches across `127` files.
+- `npx tsc --noEmit`: `0` errors | `npm run lint` (`oxlint`): `0` errors (`80` warnings across `88` files).
+- `npm run build`: succeeded cleanly (`0` `.map` files); `PRODUCTION_BUILD_STRICT=true npx vite build` with placeholder URL: rejected (`exit 1`).
+- `node test_hardening_verification.mjs --offline`: **`24 PASSED | 0 FAILED`**.
+- `node test_bulk_customer_proof_export.mjs`: **`25 PASSED | 0 FAILED`**.
+- `node test_v2_verification.mjs --offline`: **`18 PASSED | 0 FAILED`**.
+- `node test_reconciliation_v2.mjs`: **`3 PASSED | 0 FAILED`**.
+- `node test_playwright_v2.mjs`: **`16 PASSED | 0 FAILED`**.
+- `node test_taste_visual_v2.mjs`: **`39 PASSED | 0 FAILED`** (Chromium across `320px`–`1920px`).
+- `node test_db_integration_v2.mjs --require-full-auth` (drifted local Docker PostgreSQL `17.12`): **`20 PASSED | 0 FAILED`**.
+- `npm audit --omit=dev`: **`0` production vulnerabilities** (`found 0 vulnerabilities`).
+- `npm audit`: `0` critical, `0` high, `5` moderate dev-only advisories, `0` low.
+- `node scripts/scan-git-secrets.mjs`: **`0` secrets** (`3,241,246` bytes diff) | `gitleaks git /repo --redact`: **`33` commits (`~2.57 MB`) — `no leaks found`**.
+
+---
+
+## 8. Required Owner Actions Before Production Release
+
+1. Reconnect GitHub MCP PAT (or open PR via `compare/main...feature/gas-agency-v2-production-hardening`), run `npx netlify-cli login` + `npx netlify-cli sites:list` to identify the real Netlify site/preview URL and bind previews to `zngdtncyqflogqnzzbkl`, and run `npx supabase login` (or reconnect Supabase MCP) to push migrations + run [.github/workflows/release-verification-gate.yml](.github/workflows/release-verification-gate.yml) against `zngdtncyqflogqnzzbkl`.
+2. Execute & verify `node scripts/backup-production.mjs` + `--verify <dir>` outside Git before any production DDL.
+3. Approve running production migrations (`20261209000001`, `20261202000002`, `20261209000002`, `20261209000003`) on `fvhrydfquqkyyrbahzxh`.
+4. Approve production Auth changes (`disable_signup: true`, leaked password protection, password length >= `10`, and decision on unconfirmed user `680c132d-7789-407f-9fe8-b557eab8c92b`).
+5. Provide/enter verified physical cylinder stock (`4 kg`, `12 kg`, `17 kg`, `21 kg`, `33 kg`) via **Cylinders → Cutover Reconcile** after release, then approve merging `feature/gas-agency-v2-production-hardening` into `main` & deploying production.

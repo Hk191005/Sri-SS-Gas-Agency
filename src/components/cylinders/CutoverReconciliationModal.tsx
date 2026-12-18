@@ -112,8 +112,10 @@ export const CutoverReconciliationModal: React.FC<CutoverReconciliationModalProp
         idempotency_key: idempKey,
         balances: payloadBalances,
       });
-      if (res.deduplicated_count && res.applied_count === 0) {
-        showError(`Cutover already recorded for ${cutoverDate}. Use another cutover date or verify ledger entries.`);
+      if ((res.deduplicated_count || (res as { deduplicated?: boolean }).deduplicated) && res.applied_count === 0) {
+        const dupMsg = `Cutover already recorded for ${cutoverDate}. Use another cutover date or verify ledger entries.`;
+        setErrorMsg(dupMsg);
+        showError(dupMsg);
         return;
       }
       showSuccess(`Physical cutover stock reconciled (${res.applied_count} cylinder type(s)) without touching historical cost/P&L.`);

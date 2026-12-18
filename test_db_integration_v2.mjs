@@ -174,6 +174,7 @@ if (nonAdminEmail && nonAdminPassword) {
       ['update_inventory_opening_balances', { p_balances: [] }],
       ['cancel_supplier_purchase', { p_purchase_id: '00000000-0000-0000-0000-000000000001', p_reason: 'hack' }],
       ['delete_supplier_purchase', { p_purchase_id: '00000000-0000-0000-0000-000000000001' }],
+      ['reconcile_inventory_cutover_v2', { p_cutover_date: '2026-12-18', p_balances: [{ cylinder_type_id: '00000000-0000-0000-0000-000000000001', physical_full: 1 }], p_reason: 'hacked' }],
     ]) {
       const res = await userClient.rpc(fn, params);
       assert.ok(res.error, `Non-admin unexpectedly executed RPC ${fn}`);
@@ -645,32 +646,57 @@ if (adminEmail && adminPassword) {
       return 'Concurrent locking (1 pass / 1 oversell blocked), damaged adj (+2) & cancellation stock reversal verified';
     });
 
-    // 3I-b. Physical Cutover Reconciliation (preserving history & carry-forward, zero duplicate adjustments)
-    await check('Physical cutover reconciliation repairs skewed stock, prevents duplicates & carries forward cleanly', async () => {
+    // 3I-b. Physical Cutover Reconciliation (validation, concurrency, P&L preservation & carry-forward)
+    await check('Physical cutover reconciliation repairs skewed stock, enforces validation/concurrency & preserves P&L', async () => {
       const cutoverDate = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      const cutRes = await adminClient.rpc('reconcile_inventory_cutover_v2', {
-        p_cutover_date: cutoverDate,
-        p_balances: [
-          {
-            cylinder_type_id: testCylTypeId,
-            physical_full: 45,
-            physical_empty: 42,
-            physical_damaged: 1,
-          },
-        ],
-        p_reason: `Verified physical stock count ${testRunId}`,
-        p_idempotency_key: `CUT_KEY_${testRunId}`,
-      });
-      assert.ok(!cutRes.error && cutRes.data?.success, `reconcile_inventory_cutover_v2 failed: ${cutRes.error?.message}`);
-      assert.equal(cutRes.data.applied_count, 1);
 
-      const dupCut = await adminClient.rpc('reconcile_inventory_cutover_v2', {
+      // Invalid short reason & negative stock must be rejected
+      const badReason = await adminClient.rpc('reconcile_inventory_cutover_v2', {
         p_cutover_date: cutoverDate,
         p_balances: [{ cylinder_type_id: testCylTypeId, physical_full: 45, physical_empty: 42, physical_damaged: 1 }],
-        p_reason: `Duplicate cutover check ${testRunId}`,
-        p_idempotency_key: `CUT_KEY_DUP_${testRunId}`,
+        p_reason: 'bad',
       });
-      assert.ok(!dupCut.error && dupCut.data.applied_count === 0 && dupCut.data.deduplicated_count === 1, 'Duplicate cutover was not prevented');
+      assert.ok(badReason.error, 'Cutover unexpectedly accepted < 5 char audit reason');
+
+      const badNeg = await adminClient.rpc('reconcile_inventory_cutover_v2', {
+        p_cutover_date: cutoverDate,
+        p_balances: [{ cylinder_type_id: testCylTypeId, physical_full: -1, physical_empty: 0, physical_damaged: 0 }],
+        p_reason: `Valid reason ${testRunId}`,
+      });
+      assert.ok(badNeg.error, 'Cutover unexpectedly accepted negative physical count');
+
+      const beforeFin = await adminClient.rpc('get_financial_report_v2', {
+        p_start_date: `${cutoverDate.slice(0, 7)}-01`,
+        p_end_date: '2026-12-31',
+      });
+      assert.ok(!beforeFin.error && beforeFin.data, 'Pre-cutover financial snapshot failed');
+
+      // Concurrent duplicate cutover submissions on the same date must serialize & apply exactly once
+      const [c1, c2] = await Promise.all([
+        adminClient.rpc('reconcile_inventory_cutover_v2', {
+          p_cutover_date: cutoverDate,
+          p_balances: [{ cylinder_type_id: testCylTypeId, physical_full: 45, physical_empty: 42, physical_damaged: 1 }],
+          p_reason: `Verified physical stock count ${testRunId}`,
+          p_idempotency_key: `CUT_KEY_A_${testRunId}`,
+        }),
+        adminClient.rpc('reconcile_inventory_cutover_v2', {
+          p_cutover_date: cutoverDate,
+          p_balances: [{ cylinder_type_id: testCylTypeId, physical_full: 45, physical_empty: 42, physical_damaged: 1 }],
+          p_reason: `Concurrent cutover check ${testRunId}`,
+          p_idempotency_key: `CUT_KEY_B_${testRunId}`,
+        }),
+      ]);
+      assert.ok(!c1.error && !c2.error, `Concurrent cutover failed: ${c1.error?.message || c2.error?.message}`);
+      assert.equal(c1.data.applied_count + c2.data.applied_count, 1, 'Expected exactly 1 concurrent cutover to apply');
+      assert.equal(c1.data.deduplicated_count + c2.data.deduplicated_count, 1, 'Expected exactly 1 concurrent cutover to deduplicate');
+
+      // Verify historical COGS & Net Operating Profit remain completely unchanged (no fabricated loss)
+      const afterFin = await adminClient.rpc('get_financial_report_v2', {
+        p_start_date: `${cutoverDate.slice(0, 7)}-01`,
+        p_end_date: '2026-12-31',
+      });
+      assert.equal(Number(afterFin.data.cogs), Number(beforeFin.data.cogs), 'Cutover altered COGS unexpectedly');
+      assert.equal(Number(afterFin.data.net_operating_profit), Number(beforeFin.data.net_operating_profit), 'Cutover altered Net Operating Profit');
 
       const afterCut = await adminClient.rpc('get_monthly_inventory_report', {
         p_start_date: `${cutoverDate.slice(0, 7)}-01`,
@@ -688,7 +714,7 @@ if (adminEmail && adminPassword) {
       assert.equal(janRow.opening_full, 45);
       assert.equal(janRow.opening_empty, 42);
       assert.equal(janRow.opening_damaged, 1);
-      return `Cutover (${cutoverDate}) set verified 45F/42E/1D, blocked duplicate cutover & carried forward to Jan 2027`;
+      return `Cutover (${cutoverDate}) repaired 45F/42E/1D, blocked bad inputs/concurrent dup, preserved P&L & carried forward to Jan 2027`;
     });
 
     // 3J. Audit Log Immutability Verification
