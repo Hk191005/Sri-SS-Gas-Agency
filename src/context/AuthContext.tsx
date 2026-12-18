@@ -16,7 +16,9 @@ interface AuthContextType {
   loading: boolean;
   isSupabaseActive: boolean;
   isPasswordRecovery: boolean;
-  login: (emailInput: string, password?: string) => Promise<{ error?: string }>;
+  mfaRequired: boolean;
+  login: (emailInput: string, password?: string) => Promise<{ error?: string; mfaRequired?: boolean }>;
+  verifyMfaCode: (code: string) => Promise<{ error?: string }>;
   logout: () => Promise<void>;
   resetPassword: (emailInput: string) => Promise<{ error?: string; success?: string }>;
   updatePassword: (newPassword: string) => Promise<{ error?: string; success?: string }>;
@@ -36,12 +38,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<UserSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
 
   // Inactivity State
   const [showWarningModal, setShowWarningModal] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState(120);
 
-  const lastActivityRef = useRef<number>(Date.now());
+  const lastActivityRef = useRef<number>(0);
   const throttleRef = useRef<number>(0);
 
   const isSupabaseActive = isSupabaseConfigured();
@@ -64,6 +68,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const clearLocalAuth = () => {
     setUser(null);
     setIsPasswordRecovery(false);
+    setMfaRequired(false);
+    setMfaFactorId(null);
     setShowWarningModal(false);
     try {
       localStorage.removeItem(STORAGE_ACTIVITY_KEY);
@@ -73,6 +79,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           localStorage.removeItem(key);
         }
       });
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.clear();
+      }
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        window.caches
+          .keys()
+          .then((names) =>
+            Promise.all(
+              names
+                .filter((name) => !name.startsWith('workbox-precache'))
+                .map((name) => window.caches.delete(name))
+            )
+          )
+          .catch(() => {});
+      }
     } catch (e) {
       // Non-blocking
     }
@@ -90,6 +111,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.warn('Supabase signOut warning:', e);
     }
   }, [isSupabaseActive]);
+
+  const evaluateMfaGate = useCallback(async (): Promise<{ required: boolean; factorId: string | null }> => {
+    try {
+      const [{ data: aalData, error: aalErr }, { data: factorsData }] = await Promise.all([
+        supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+        supabase.auth.mfa.listFactors(),
+      ]);
+      if (aalErr || !aalData) {
+        return { required: false, factorId: null };
+      }
+      const verifiedTotp = factorsData?.totp?.find((f) => f.status === 'verified');
+      if (verifiedTotp?.id && aalData.currentLevel !== 'aal2') {
+        return { required: true, factorId: verifiedTotp.id };
+      }
+      return { required: false, factorId: null };
+    } catch {
+      return { required: false, factorId: null };
+    }
+  }, []);
 
   const resetInactivityTimer = useCallback(() => {
     const now = Date.now();
@@ -131,17 +171,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const { data } = await supabase.auth.getSession();
         if (data.session?.user) {
-          const email = data.session.user.email || AGENCY_BRANDING.ADMIN_EMAIL;
-          const { fullName, role } = resolveAdminProfile(email);
-          setUser({
-            id: data.session.user.id,
-            username: email.split('@')[0],
-            email,
-            fullName,
-            role,
-          });
-          resetInactivityTimer();
+          const mfaState = await evaluateMfaGate();
+          if (mfaState.required) {
+            setMfaRequired(true);
+            setMfaFactorId(mfaState.factorId);
+            setUser(null);
+          } else {
+            setMfaRequired(false);
+            setMfaFactorId(null);
+            const email = data.session.user.email || AGENCY_BRANDING.ADMIN_EMAIL;
+            const { fullName, role } = resolveAdminProfile(email);
+            setUser({
+              id: data.session.user.id,
+              username: email.split('@')[0],
+              email,
+              fullName,
+              role,
+            });
+            resetInactivityTimer();
+          }
         } else {
+          setMfaRequired(false);
+          setMfaFactorId(null);
           setUser(null);
         }
       } else {
@@ -153,19 +204,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     checkSession();
 
     if (isSupabaseActive) {
-      const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      const { data: listener } = supabase.auth.onAuthStateChange(async (event, session) => {
         if (event === 'PASSWORD_RECOVERY') {
           setIsPasswordRecovery(true);
         }
 
         if (event === 'SIGNED_OUT') {
           setUser(null);
+          setMfaRequired(false);
+          setMfaFactorId(null);
           localStorage.removeItem(STORAGE_ACTIVITY_KEY);
           return;
         }
 
         if (session?.user) {
-          if (event !== 'SIGNED_IN') {
+          if (event !== 'SIGNED_IN' && event !== 'MFA_CHALLENGE_VERIFIED') {
             const currentActivity = localStorage.getItem(STORAGE_ACTIVITY_KEY);
             if (!currentActivity) {
               setUser(null);
@@ -180,6 +233,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
 
+          const mfaState = await evaluateMfaGate();
+          if (mfaState.required) {
+            setMfaRequired(true);
+            setMfaFactorId(mfaState.factorId);
+            setUser(null);
+            return;
+          }
+
+          setMfaRequired(false);
+          setMfaFactorId(null);
           const email = session.user.email || AGENCY_BRANDING.ADMIN_EMAIL;
           const { fullName, role } = resolveAdminProfile(email);
           setUser({
@@ -191,12 +254,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
           resetInactivityTimer();
         } else {
+          setMfaRequired(false);
+          setMfaFactorId(null);
           setUser(null);
         }
       });
       return () => listener.subscription.unsubscribe();
     }
-  }, [isSupabaseActive, resetInactivityTimer]);
+  }, [isSupabaseActive, resetInactivityTimer, evaluateMfaGate]);
 
   // Inactivity tracking & multi-tab synchronization
   useEffect(() => {
@@ -288,7 +353,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user, logout, showWarningModal]);
 
-  const login = async (emailInput: string, password?: string): Promise<{ error?: string }> => {
+  const login = async (emailInput: string, password?: string): Promise<{ error?: string; mfaRequired?: boolean }> => {
     setLoading(true);
     try {
       const mappedEmail = formatUsernameToEmail(emailInput);
@@ -304,11 +369,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (error) {
         return { error: error.message };
       }
+
+      const mfaState = await evaluateMfaGate();
+      if (mfaState.required) {
+        setMfaRequired(true);
+        setMfaFactorId(mfaState.factorId);
+        setUser(null);
+        return { mfaRequired: true };
+      }
+
       resetInactivityTimer();
       return {};
     } finally {
       setLoading(false);
     }
+  };
+
+  const verifyMfaCode = async (code: string): Promise<{ error?: string }> => {
+    if (!isSupabaseActive) {
+      return { error: 'Supabase is not configured.' };
+    }
+    const cleanCode = code.replace(/\s+/g, '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      return { error: 'Please enter the 6-digit authenticator verification code.' };
+    }
+
+    let factorId = mfaFactorId;
+    if (!factorId) {
+      const { data: factorsData } = await supabase.auth.mfa.listFactors();
+      factorId = factorsData?.totp?.find((f) => f.status === 'verified')?.id || null;
+    }
+    if (!factorId) {
+      return { error: 'No verified TOTP MFA factor found for this account.' };
+    }
+
+    const { error } = await supabase.auth.mfa.challengeAndVerify({
+      factorId,
+      code: cleanCode,
+    });
+    if (error) {
+      return { error: error.message || 'Invalid verification code.' };
+    }
+
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.user) {
+      const email = data.session.user.email || AGENCY_BRANDING.ADMIN_EMAIL;
+      const { fullName, role } = resolveAdminProfile(email);
+      setMfaRequired(false);
+      setMfaFactorId(null);
+      setUser({
+        id: data.session.user.id,
+        username: email.split('@')[0],
+        email,
+        fullName,
+        role,
+      });
+      resetInactivityTimer();
+    }
+    return {};
   };
 
   const resetPassword = async (emailInput: string): Promise<{ error?: string; success?: string }> => {
@@ -327,8 +445,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updatePassword = async (newPassword: string): Promise<{ error?: string; success?: string }> => {
-    if (!newPassword || newPassword.length < 6) {
-      return { error: 'Password must be at least 6 characters long.' };
+    if (!newPassword || newPassword.length < 10 || !/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      return { error: 'Password must be at least 10 characters and include uppercase, lowercase, and a number.' };
     }
 
     if (!isSupabaseActive) {
@@ -351,7 +469,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loading,
         isSupabaseActive,
         isPasswordRecovery,
+        mfaRequired,
         login,
+        verifyMfaCode,
         logout,
         resetPassword,
         updatePassword,

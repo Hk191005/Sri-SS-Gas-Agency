@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Customer } from '../types/database.types';
-import { getCustomers, toggleCustomerActive, isCustomerActive } from '../lib/db';
+import { getCustomers, toggleCustomerActive, isCustomerActive, getFollowUpCustomers } from '../lib/db';
+import { useDataSync } from '../hooks/useDataSync';
 import { CustomerFormModal } from '../components/customers/CustomerFormModal';
 import { DeleteCustomerModal } from '../components/customers/DeleteCustomerModal';
 import { MergeCustomerModal } from '../components/customers/MergeCustomerModal';
@@ -77,6 +78,7 @@ export function compareCustomerCodes(
 
 export const Customers: React.FC = () => {
   const [allFetchedCustomers, setAllFetchedCustomers] = useState<Customer[]>([]);
+  const [followUpCustomerIds, setFollowUpCustomerIds] = useState<Set<string>>(new Set());
   const [displayedCustomers, setDisplayedCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -106,31 +108,37 @@ export const Customers: React.FC = () => {
 
   const navigate = useNavigate();
 
-  const loadData = async () => {
+  const loadData = React.useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
       // Fetch complete real dataset from Supabase (all active & inactive/soft-deleted)
-      const res = await getCustomers({
-        search: '',
-        type: 'all',
-        activeOnly: false,
-        page: 1,
-        limit: 1000,
-      });
+      const [res, followUps] = await Promise.all([
+        getCustomers({
+          search: '',
+          type: 'all',
+          activeOnly: false,
+          page: 1,
+          limit: 1000,
+        }),
+        getFollowUpCustomers().catch(() => []),
+      ]);
 
       setAllFetchedCustomers(res.customers);
+      setFollowUpCustomerIds(new Set(followUps.map((f) => f.customer.id)));
     } catch (e: any) {
       console.error(e);
       setLoadError(e.message || 'Failed to load customers from database');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
+
+  useDataSync(loadData);
 
   // Dismiss More Actions menu on outside click
   useEffect(() => {
@@ -153,8 +161,7 @@ export const Customers: React.FC = () => {
     } else if (activeTab === 'company') {
       filtered = filtered.filter((c) => c.customer_type === 'company');
     } else if (activeTab === 'followup') {
-      // Followup filter (active accounts)
-      filtered = filtered.filter(isCustomerActive);
+      filtered = filtered.filter((c) => followUpCustomerIds.has(c.id));
     }
     // 'all' preserves all customer records (active, inactive, soft-deleted)
 
@@ -197,7 +204,7 @@ export const Customers: React.FC = () => {
     }
 
     setDisplayedCustomers(filtered);
-  }, [allFetchedCustomers, activeTab, search, sortField, sortDirection]);
+  }, [allFetchedCustomers, followUpCustomerIds, activeTab, search, sortField, sortDirection]);
 
   const handleSortToggle = (field: 'code' | 'name') => {
     if (sortField === field) {

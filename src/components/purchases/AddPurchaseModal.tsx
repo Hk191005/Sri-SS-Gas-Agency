@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { Customer, CylinderType } from '../../types/database.types';
-import { getCustomers, getCylinderTypes, createPurchase, isCustomerActive } from '../../lib/db';
+import type { CylinderType } from '../../types/database.types';
+import { getCylinderTypes, createPurchase } from '../../lib/db';
 import { useToast } from '../../context/ToastContext';
 import { useModalEscape } from '../../hooks/useModalEscape';
 import { ModalPortal } from '../common/ModalPortal';
+import { SearchableCustomerSelect } from '../customers/SearchableCustomerSelect';
 import { X, ShoppingBag, Plus, Trash2, Save, AlertCircle, Calculator, FileText } from 'lucide-react';
 
 interface AddPurchaseModalProps {
@@ -23,7 +24,6 @@ export const AddPurchaseModal: React.FC<AddPurchaseModalProps> = ({
   useModalEscape(isOpen, onClose);
   const { showSuccess, showError } = useToast();
   const navigate = useNavigate();
-  const [customers, setCustomers] = useState<Customer[]>([]);
   const [cylinderTypes, setCylinderTypes] = useState<CylinderType[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState(preselectedCustomerId || '');
   const [purchaseDate, setPurchaseDate] = useState(new Date().toISOString().split('T')[0]);
@@ -50,12 +50,7 @@ export const AddPurchaseModal: React.FC<AddPurchaseModalProps> = ({
 
   const loadDependencies = async () => {
     try {
-      const [custRes, types] = await Promise.all([
-        getCustomers({ activeOnly: true, limit: 500 }),
-        getCylinderTypes(),
-      ]);
-      const activeCustomers = (custRes.customers || []).filter(isCustomerActive);
-      setCustomers(activeCustomers);
+      const types = await getCylinderTypes();
       setCylinderTypes(types);
 
       if (types.length > 0) {
@@ -72,8 +67,8 @@ export const AddPurchaseModal: React.FC<AddPurchaseModalProps> = ({
 
       if (preselectedCustomerId) {
         setSelectedCustomerId(preselectedCustomerId);
-      } else if (activeCustomers.length > 0) {
-        setSelectedCustomerId(activeCustomers[0].id);
+      } else {
+        setSelectedCustomerId('');
       }
     } catch (e) {
       console.error('Failed to load purchase modal data', e);
@@ -199,22 +194,17 @@ export const AddPurchaseModal: React.FC<AddPurchaseModalProps> = ({
           {/* Customer & Date Selector */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-extrabold text-[#525252] dark:text-[#D4D4D4] mb-1">
-                Customer <span className="text-[#DC2626]">*</span>
+              <label htmlFor="sale-customer-search" className="block text-xs font-extrabold text-[#525252] dark:text-[#D4D4D4] mb-1">
+                Customer Name <span className="text-[#DC2626]">*</span>
               </label>
-              <select
+              <SearchableCustomerSelect
+                id="sale-customer-search"
+                ariaLabel="Customer Name"
                 required
                 value={selectedCustomerId}
-                onChange={(e) => setSelectedCustomerId(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-white dark:bg-[#1F1F1F] border border-[#E5E5E5] dark:border-[#2A2A2A] rounded-xl text-xs font-bold text-[#171717] dark:text-white focus:border-[#E31B23] focus:outline-none"
-              >
-                <option value="">-- Select Customer --</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.customer_code} — {c.name} {c.company_name ? `(${c.company_name})` : ''}
-                  </option>
-                ))}
-              </select>
+                onChange={(id) => setSelectedCustomerId(id)}
+                placeholder="Search by name, SSG ID, mobile, business or address..."
+              />
             </div>
 
             <div>

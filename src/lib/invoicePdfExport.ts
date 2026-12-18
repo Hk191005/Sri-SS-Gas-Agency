@@ -143,6 +143,30 @@ export function numberToWordsINR(amount: number): string {
 }
 
 /**
+ * Node.js-only local asset reader (avoids dynamic Function/eval for strict CSP)
+ */
+async function readLocalAssetInNode(url: string): Promise<{ toString: (encoding: string) => string } | null> {
+  const proc = (globalThis as Record<string, any>)?.process;
+  if (!proc?.versions?.node) return null;
+  const fsMod = ['node:', 'fs'].join('');
+  const pathMod = ['node:', 'path'].join('');
+  const fs: any = await import(/* @vite-ignore */ fsMod);
+  const path: any = await import(/* @vite-ignore */ pathMod);
+  const cleanPath = url.startsWith('/') ? url.slice(1) : url;
+  const candidatePaths = [
+    path.resolve(cleanPath),
+    path.resolve('public', cleanPath),
+    path.resolve('dist', cleanPath),
+  ];
+  for (const p of candidatePaths) {
+    if (fs.existsSync(p)) {
+      return fs.readFileSync(p);
+    }
+  }
+  return null;
+}
+
+/**
  * Loads an image url into a base64 Data URL for jsPDF embedding
  */
 async function loadBase64Image(url: string): Promise<string | null> {
@@ -158,24 +182,10 @@ async function loadBase64Image(url: string): Promise<string | null> {
         reader.readAsDataURL(blob);
       });
     } else {
-      // Node.js fallback (used in unit tests / test scripts)
-      const dynamicImport = new Function('specifier', 'return import(specifier)');
-      const fs: any = await dynamicImport('fs');
-      const path: any = await dynamicImport('path');
-      const cleanPath = url.startsWith('/') ? url.slice(1) : url;
-      const candidatePaths = [
-        path.resolve(cleanPath),
-        path.resolve('public', cleanPath),
-        path.resolve('dist', cleanPath),
-      ];
-      for (const p of candidatePaths) {
-        if (fs.existsSync(p)) {
-          const buf = fs.readFileSync(p);
-          const ext = p.endsWith('.png') ? 'png' : 'jpeg';
-          return `data:image/${ext};base64,` + buf.toString('base64');
-        }
-      }
-      return null;
+      const buf = await readLocalAssetInNode(url);
+      if (!buf) return null;
+      const ext = url.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
+      return `data:image/${ext};base64,` + buf.toString('base64');
     }
   } catch {
     return null;
@@ -202,23 +212,8 @@ async function loadFontBase64(url: string): Promise<string | null> {
         reader.readAsDataURL(blob);
       });
     } else {
-      // Node.js environment
-      const dynamicImport = new Function('specifier', 'return import(specifier)');
-      const fs: any = await dynamicImport('fs');
-      const path: any = await dynamicImport('path');
-      const cleanPath = url.startsWith('/') ? url.slice(1) : url;
-      const candidatePaths = [
-        path.resolve(cleanPath),
-        path.resolve('public', cleanPath),
-        path.resolve('dist', cleanPath),
-      ];
-      for (const p of candidatePaths) {
-        if (fs.existsSync(p)) {
-          const buf = fs.readFileSync(p);
-          return buf.toString('base64');
-        }
-      }
-      return null;
+      const buf = await readLocalAssetInNode(url);
+      return buf ? buf.toString('base64') : null;
     }
   } catch {
     return null;

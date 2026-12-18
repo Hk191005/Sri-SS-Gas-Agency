@@ -13,6 +13,7 @@ import { useToast } from '../../context/ToastContext';
 import { useModalEscape } from '../../hooks/useModalEscape';
 import { ModalPortal } from '../common/ModalPortal';
 import { GPSLocationPicker } from './GPSLocationPicker';
+import { validateIndianPhone, validateIndianPincode } from '../../lib/validation';
 import {
   X,
   User,
@@ -242,33 +243,21 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     setAltPhoneError('');
     setPincodeError('');
 
-    // Indian Mobile Normalization & Validation Helper
-    const normalizeIndianMobile = (raw: string): string => {
-      let cleaned = (raw || '').replace(/\D/g, '');
-      if (cleaned.length === 12 && cleaned.startsWith('91')) cleaned = cleaned.slice(2);
-      if (cleaned.length === 11 && cleaned.startsWith('0')) cleaned = cleaned.slice(1);
-      return cleaned;
-    };
-
-    // Primary Phone: Must be a valid 10-digit Indian mobile number
-    const cleanedPhone = normalizeIndianMobile(phone);
-    if (!/^[6-9]\d{9}$/.test(cleanedPhone)) {
-      setPhoneError('Primary phone number must be a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.');
+    const primaryRes = validateIndianPhone(phone, true);
+    if (!primaryRes.isValid) {
+      setPhoneError(primaryRes.error || 'Primary phone number must be a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.');
       valid = false;
     }
 
-    // Alt Phone: optional, but if provided must be a valid 10-digit Indian mobile number
-    if (alternatePhone.trim()) {
-      const cleanedAltPhone = normalizeIndianMobile(alternatePhone);
-      if (!/^[6-9]\d{9}$/.test(cleanedAltPhone)) {
-        setAltPhoneError('Alternate phone must be a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.');
-        valid = false;
-      }
+    const altRes = validateIndianPhone(alternatePhone, false);
+    if (!altRes.isValid) {
+      setAltPhoneError(altRes.error || 'Alternate phone must be a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.');
+      valid = false;
     }
 
-    // Pincode: optional, but if provided must be exactly 6 digits
-    if (pincode.trim() && !/^\d{6}$/.test(pincode.trim())) {
-      setPincodeError('Pincode must be exactly 6 digits.');
+    const pinRes = validateIndianPincode(pincode, false);
+    if (!pinRes.isValid) {
+      setPincodeError(pinRes.error || 'Pincode must be exactly 6 digits.');
       valid = false;
     }
 
@@ -306,8 +295,8 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       }
 
       if (isEditing && customerToEdit) {
-        const cleanedPhone = phone.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
-        const cleanedAlt = alternatePhone.trim() ? alternatePhone.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '') : undefined;
+        const cleanedPhone = validateIndianPhone(phone, true).normalized;
+        const cleanedAlt = alternatePhone.trim() ? validateIndianPhone(alternatePhone, false).normalized : undefined;
 
         await updateCustomer(customerToEdit.id, {
           name: finalName,
@@ -336,8 +325,8 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
           await uploadCustomerDocument(customerToEdit.id, docFile, docType);
         }
       } else {
-        const cleanedPhone = phone.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
-        const cleanedAlt = alternatePhone.trim() ? alternatePhone.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '') : undefined;
+        const cleanedPhone = validateIndianPhone(phone, true).normalized;
+        const cleanedAlt = alternatePhone.trim() ? validateIndianPhone(alternatePhone, false).normalized : undefined;
 
         // Register new customer
         const newCustomer = await createCustomerWithInitialGas({

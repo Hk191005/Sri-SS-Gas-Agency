@@ -32,10 +32,10 @@ export const MetricCard: React.FC<MetricCardProps> = ({
     green: 'bg-[#ECFDF5] dark:bg-emerald-950/40 text-[#059669] border border-emerald-200/60 dark:border-emerald-900/40',
     orange: 'bg-[#FFFBEB] dark:bg-amber-950/40 text-[#D97706] border border-amber-200/60 dark:border-amber-900/40',
     danger: 'bg-[#FFF1F2] dark:bg-red-950/40 text-[#DC2626] border border-[#FECDD3] dark:border-red-900/40',
-    info: 'bg-[#EEF2FF] dark:bg-indigo-950/40 text-[#4F46E5] border border-indigo-200/60 dark:border-indigo-900/40',
-    blue: 'bg-[#EEF2FF] dark:bg-indigo-950/40 text-[#4F46E5] border border-indigo-200/60 dark:border-indigo-900/40',
+    info: 'bg-sky-50 dark:bg-sky-950/40 text-[#0284C7] dark:text-sky-400 border border-sky-200/70 dark:border-sky-900/40',
+    blue: 'bg-sky-50 dark:bg-sky-950/40 text-[#0284C7] dark:text-sky-400 border border-sky-200/70 dark:border-sky-900/40',
     cyan: 'bg-[#ECFEFF] dark:bg-cyan-950/40 text-[#0891B2] border border-cyan-200/60 dark:border-cyan-900/40',
-    purple: 'bg-[#F5F3FF] dark:bg-purple-950/40 text-[#7C3AED] border border-purple-200/60 dark:border-purple-900/40',
+    purple: 'bg-teal-50 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-400 border border-teal-200/70 dark:border-teal-900/40',
   };
 
   return (

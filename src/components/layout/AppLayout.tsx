@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { NavLink, Link, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useModalEscape } from '../../hooks/useModalEscape';
+import { notifyDataUpdated } from '../../hooks/useDataSync';
 import { SupabaseSetupBanner } from '../SupabaseSetupBanner';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import { AGENCY_BRANDING } from '../../lib/constants';
@@ -24,6 +25,7 @@ import {
   BarChart3,
   MessageSquare,
   Settings as SettingsIcon,
+  Wallet,
   LogOut,
   Menu,
   X,
@@ -92,6 +94,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onOpenQuickAction }) => {
     { name: 'Billing & Invoices', path: '/billing', icon: Receipt },
     { name: 'Supplier Purchases', path: '/supplier-purchases', icon: Building2 },
     { name: 'Payments / Finance', path: '/payments', icon: CreditCard },
+    { name: 'Expenses', path: '/expenses', icon: Wallet },
     { name: 'Deliveries', path: '/deliveries', icon: Truck },
     { name: 'Cylinder Inventory', path: '/cylinders', icon: Database },
     { name: 'Messages', path: '/messages', icon: MessageSquare },
@@ -431,7 +434,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onOpenQuickAction }) => {
         onClose={() => setActiveModal(null)}
         onSuccess={() => {
           setActiveModal(null);
-          window.location.reload();
+          notifyDataUpdated('customer');
         }}
       />
 
@@ -440,7 +443,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onOpenQuickAction }) => {
         onClose={() => setActiveModal(null)}
         onSuccess={() => {
           setActiveModal(null);
-          window.location.reload();
+          notifyDataUpdated('purchase');
         }}
       />
 
@@ -449,7 +452,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onOpenQuickAction }) => {
         onClose={() => setActiveModal(null)}
         onSuccess={() => {
           setActiveModal(null);
-          window.location.reload();
+          notifyDataUpdated('payment');
         }}
       />
     </div>

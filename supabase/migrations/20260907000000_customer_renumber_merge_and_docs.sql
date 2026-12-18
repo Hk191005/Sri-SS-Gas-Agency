@@ -26,9 +26,13 @@ BEGIN
   FROM ranked r
   WHERE c.id = r.id;
 
-  -- Step 3: Set customer_code_seq sequence value to the current customer count
+  -- Step 3: Set customer_code_seq sequence value safely (handles both populated & empty DBs)
   SELECT count(*) INTO v_count FROM customers;
-  PERFORM setval('customer_code_seq', v_count, true);
+  IF v_count > 0 THEN
+    PERFORM setval('customer_code_seq', v_count, true);
+  ELSE
+    PERFORM setval('customer_code_seq', 1, false);
+  END IF;
 END $$;
 
 -- ============================================================

@@ -19,6 +19,7 @@ const Deliveries = lazy(() => import('./pages/Deliveries').then(m => ({ default:
 const Cylinders = lazy(() => import('./pages/Cylinders').then(m => ({ default: m.Cylinders })));
 const Billing = lazy(() => import('./pages/Billing').then(m => ({ default: m.Billing })));
 const Payments = lazy(() => import('./pages/Payments').then(m => ({ default: m.Payments })));
+const Expenses = lazy(() => import('./pages/Expenses').then(m => ({ default: m.Expenses })));
 const Messages = lazy(() => import('./pages/Messages').then(m => ({ default: m.Messages })));
 const Reports = lazy(() => import('./pages/Reports').then(m => ({ default: m.Reports })));
 const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })));
@@ -61,6 +62,7 @@ export const App: React.FC = () => {
                   <Route path="/deliveries" element={<Deliveries />} />
                   <Route path="/cylinders" element={<Cylinders />} />
                   <Route path="/payments" element={<Payments />} />
+                  <Route path="/expenses" element={<Expenses />} />
                   <Route path="/messages" element={<Messages />} />
                   <Route path="/reports" element={<Reports />} />
                   <Route path="/settings" element={<Settings />} />
